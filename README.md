@@ -26,6 +26,9 @@ stock Excalidraw. Upgrading is a version bump.
     spacing becomes exactly one ruling step (two for large text), and baselines sit on
     the lines or dot rows. Text that's already on a page isn't moved until you edit
     it. Turn it off with **Menu → Snap text to ruling**.
+  - Text you type wraps at the right margin instead of running off the page. To set
+    a different wrap width, drag the left or right edge of a selected text box (on
+    touch screens, drag the handles on its sides).
 - **Paper guides.** You can show dot, lined or grid ruling, plus a shaded strip on the
   side where the discs go. The disc strip is never printed. The ruling is printed only
   when **Menu → Print paper ruling** is on, for example when printing onto blank paper.

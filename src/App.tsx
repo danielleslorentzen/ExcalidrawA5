@@ -8,6 +8,7 @@ import {
   getCommonBounds,
   getSceneVersion,
   loadFromBlob,
+  newElementWith,
   restoreElements,
   serializeAsJSON,
 } from "@excalidraw/excalidraw";
@@ -74,6 +75,10 @@ const DOCKED_KEY = "a5x-sidebar-docked";
 const PRINT_RULING_KEY = "a5x-print-ruling";
 const FIT_MODE_KEY = "a5x-fit-mode";
 const SNAP_TEXT_KEY = "a5x-snap-text";
+/** Typed text wraps this far from the right edge of the page... */
+const WRAP_MARGIN_MM = 6;
+/** ...unless it starts closer than this to that margin. */
+const WRAP_MIN_MM = 25;
 const SAVE_DELAY = 400;
 const THUMB_DELAY = 1500;
 
@@ -313,6 +318,34 @@ export default function App() {
       }
 
       if (switching.current || !currentRef.current) return;
+
+      // Text being typed that would run past the right margin gets a fixed width there,
+      // so Excalidraw wraps it (drag the box's side edge to change the width later).
+      const editing = appState.editingTextElement;
+      if (editing?.type === "text") {
+        queueMicrotask(() => {
+          const meta = metaOf(currentRef.current);
+          const el = api?.getSceneElements().find((e) => e.id === editing.id);
+          if (!api || !meta || switching.current || el?.type !== "text") return;
+          const limit = pageSize(meta.orientation).width - WRAP_MARGIN_MM * MM;
+          if (!el.autoResize || el.containerId || el.angle !== 0) return;
+          if (el.x + el.width <= limit || el.x > limit - WRAP_MIN_MM * MM) return;
+          api.updateScene({
+            elements: api
+              .getSceneElementsIncludingDeleted()
+              .map((e) => (e.id === el.id ? newElementWith(el, { autoResize: false, width: limit - el.x }) : e)),
+            captureUpdate: CaptureUpdateAction.EVENTUALLY,
+          });
+          // Excalidraw sets the open editor's wrapping only when editing starts:
+          // switch it to wrap now, and re-send the text so the element rewraps too.
+          const editor = document.querySelector<HTMLTextAreaElement>("textarea.excalidraw-wysiwyg");
+          if (editor) {
+            editor.style.whiteSpace = "pre-wrap";
+            editor.style.wordBreak = "break-word";
+            editor.dispatchEvent(new Event("input"));
+          }
+        });
+      }
 
       // Snap new/edited text to the page ruling (not while dragging, resizing or drawing).
       if (textBaselinePending.current) {
