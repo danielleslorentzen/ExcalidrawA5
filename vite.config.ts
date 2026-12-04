@@ -54,6 +54,10 @@ export default defineConfig(({ command, isPreview }) => {
           // CJK font subsets are large and fetched on demand: cache at runtime instead.
           globIgnores: ["**/fonts/Xiaolai/**"],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+          // Served from PocketBase (npm run build:server), the app shares its address
+          // with the admin UI and the API: let those through instead of answering
+          // every page load with the app.
+          navigateFallbackDenylist: [/^\/_\//, /^\/api\//],
           runtimeCaching: [
             {
               urlPattern: /\/fonts\/Xiaolai\//,
