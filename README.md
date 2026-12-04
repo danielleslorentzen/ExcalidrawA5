@@ -12,6 +12,10 @@ stock Excalidraw. Upgrading is a version bump.
 
 - **Every page is an A5 sheet.** The page is 148 × 210 mm (portrait or landscape) and you
   can't pan it out of view. Anything drawn past the edge is cropped on export.
+- **Notebooks.** Keep several notebooks, each with its own colour and its own settings
+  for new pages (orientation, disc side, paper). Switch, create, rename or delete them
+  from the notebook name at the top of the Notebook sidebar. Pages and whole sections can
+  move to another notebook from their ⋯ menus.
 - **Notebook organisation.** Sections work like tab dividers, each with its own colour.
   Pages show as thumbnails and you can search, rename, duplicate or move them between
   sections. Drag thumbnails to reorder pages or drop them into another section, and drag
@@ -56,10 +60,16 @@ stock Excalidraw. Upgrading is a version bump.
 
 ## Storage and backups
 
-Pages are stored in the browser's IndexedDB, and the app asks the browser for persistent
-storage. Each browser and device keeps its own separate notebook. Use **Menu → Back up
-notebook** now and then. **Restore from backup** merges a backup into the current notebook
-and can move a notebook to another device.
+Notebooks are stored in the browser's IndexedDB, and the app asks the browser for persistent
+storage. Each browser and device keeps its own separate copy. Use **Menu → Back up this
+notebook** (or **Back up all notebooks**) now and then. **Restore from backup** brings a
+backup back, and can move notebooks to another device. Notebooks, sections and pages that
+are already there are replaced by the backup copy; everything else is kept. Each image is
+stored once, however many pages use it.
+
+Backups from before notebooks existed still restore: you choose whether their pages go
+into the open notebook or a new one. The first start after the upgrade moves the old
+single notebook into "My notebook" and keeps a safety copy of the old data for 30 days.
 
 Once the app is installed you can also restore without opening the menu. On Android,
 share a backup `.json` file (from Files, Drive, email…) and pick **A5 Notes** in the share
@@ -74,6 +84,7 @@ Safari can clear storage for sites that aren't installed.
 npm install
 npm run dev        # http://localhost:5173
 npm run build      # production build in dist/
+npm test           # unit tests (Vitest)
 npm run preview    # serve the build at http://localhost:4173/ExcalidrawA5/
 ```
 
@@ -96,6 +107,12 @@ root later, set `BASE_PATH: /` in the workflow and add a `public/CNAME` file.
 | `src/PagesPanel.tsx` | The Notebook sidebar (sections, thumbnails, search, page settings) |
 | `src/exporting.ts` | Renders exactly the page area, then PDF / PNG / thumbnails |
 | `src/scans.ts` | Turns images and PDFs into page-sized background images |
-| `src/storage.ts` | IndexedDB persistence |
+| `src/types.ts` | Data model: notebooks, sections, pages, backups (v1 and v2) |
+| `src/catalog.ts` | Pure helpers for the notebook/section/page records, and the change diff that drives saving |
+| `src/positions.ts` | Ordering keys (fractional indexes), so a move changes only the moved record |
+| `src/storage.ts` | IndexedDB persistence, one key per record; images in a shared file store |
+| `src/migrate.ts` | Opens storage and moves data from before notebooks to the v2 layout |
+| `src/backup.ts` | Builds and reads backup files (v1 and v2) |
+| `src/Dialog.tsx` | Small choice dialog |
 | `src/incoming.ts`, `public/share-target.js` | Backups shared to the app (Android share sheet) or opened with it (desktop) |
 | `src/page.ts` | A5 geometry (scene units are 96 DPI CSS px; exports are 300 DPI) |

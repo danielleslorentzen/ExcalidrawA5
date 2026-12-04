@@ -23,8 +23,8 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { Binding, NotebookIndex, Orientation, PageMeta, Paper, Section } from "./types";
-import { SECTION_COLORS } from "./storage";
+import type { Binding, Notebook, NotebookView, Orientation, PageDefaults, PageMeta, Paper, Section } from "./types";
+import { SECTION_COLORS } from "./catalog";
 import { pageLabel } from "./page";
 import { ChevronDown, GripIcon, MoreIcon, PlusIcon, SearchIcon } from "./icons";
 
@@ -45,12 +45,21 @@ export interface PanelActions {
   moveSection(id: string, dir: -1 | 1): void;
   reorderSections(ids: string[]): void;
   deleteSection(id: string): void;
+  movePageToNotebook(id: string, notebookId: string): void;
+  moveSectionToNotebook(id: string, notebookId: string): void;
+  switchNotebook(id: string): void;
+  addNotebook(): void;
+  updateNotebook(id: string, patch: Partial<Pick<Notebook, "title" | "color" | "defaults">>): void;
+  reorderNotebooks(ids: string[]): void;
+  deleteNotebook(id: string): void;
+  backupNotebook(): void;
 }
 
 export type Layout = Record<string, string[]>;
 
 interface Props {
-  index: NotebookIndex;
+  view: NotebookView;
+  notebooks: Notebook[];
   currentPageId: string;
   thumbs: Record<string, string>;
   actions: PanelActions;
@@ -67,7 +76,7 @@ const layoutsEqual = (a: Layout, b: Layout) =>
   Object.keys(a).length === Object.keys(b).length &&
   Object.keys(a).every((k) => b[k] && a[k].length === b[k].length && a[k].every((id, i) => b[k][i] === id));
 
-export function PagesPanel({ index, currentPageId, thumbs, actions }: Props) {
+export function PagesPanel({ view, notebooks, currentPageId, thumbs, actions }: Props) {
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<MenuTarget>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -76,12 +85,12 @@ export function PagesPanel({ index, currentPageId, thumbs, actions }: Props) {
   const [dragLayout, setDragLayout] = useState<Layout | null>(null);
 
   const baseLayout = useMemo<Layout>(() => {
-    const out: Layout = Object.fromEntries(index.sections.map((s) => [s.id, []]));
-    for (const p of index.pages) out[p.sectionId]?.push(p.id);
+    const out: Layout = Object.fromEntries(view.sections.map((s) => [s.id, []]));
+    for (const p of view.pages) out[p.sectionId]?.push(p.id);
     return out;
-  }, [index]);
+  }, [view]);
   const layout = dragLayout ?? baseLayout;
-  const pageById = useMemo(() => new Map(index.pages.map((p) => [p.id, p])), [index]);
+  const pageById = useMemo(() => new Map(view.pages.map((p) => [p.id, p])), [view]);
 
   // Mouse: drag after moving 6px, so a plain click still opens the page.
   // Touch: press and hold for 250ms, so swiping still scrolls the list.
@@ -132,7 +141,7 @@ export function PagesPanel({ index, currentPageId, thumbs, actions }: Props) {
     const id = String(active.id);
     if (isSectionDndId(id)) {
       if (over && over.id !== id) {
-        const ids = index.sections.map((s) => sectionDndId(s.id));
+        const ids = view.sections.map((s) => sectionDndId(s.id));
         const to = ids.indexOf(String(over.id));
         if (to >= 0) actions.reorderSections(arrayMove(ids, ids.indexOf(id), to).map((x) => x.slice(SEC.length)));
       }
@@ -156,8 +165,8 @@ export function PagesPanel({ index, currentPageId, thumbs, actions }: Props) {
   };
 
   const q = query.trim().toLowerCase();
-  const matches = q ? index.pages.filter((p) => pageLabel(p).toLowerCase().includes(q)) : null;
-  const sectionById = (id: string) => index.sections.find((s) => s.id === id);
+  const matches = q ? view.pages.filter((p) => pageLabel(p).toLowerCase().includes(q)) : null;
+  const sectionById = (id: string) => view.sections.find((s) => s.id === id);
 
   const cardProps = (page: PageMeta, showSection = false) => ({
     page,
@@ -175,7 +184,8 @@ export function PagesPanel({ index, currentPageId, thumbs, actions }: Props) {
     children: (
       <PageMenu
         page={page}
-        sections={index.sections}
+        sections={view.sections}
+        notebooks={notebooks}
         actions={actions}
         close={() => setMenu(null)}
         startRename={() => {
@@ -221,8 +231,8 @@ export function PagesPanel({ index, currentPageId, thumbs, actions }: Props) {
             onDragEnd={onDragEnd}
             onDragCancel={onDragCancel}
           >
-            <SortableContext items={index.sections.map((s) => sectionDndId(s.id))} strategy={verticalListSortingStrategy}>
-              {index.sections.map((section, i) => {
+            <SortableContext items={view.sections.map((s) => sectionDndId(s.id))} strategy={verticalListSortingStrategy}>
+              {view.sections.map((section, i) => {
                 const pageIds = layout[section.id] ?? [];
                 const showPages = !section.collapsed && !draggingSection;
                 return (
@@ -280,16 +290,24 @@ export function PagesPanel({ index, currentPageId, thumbs, actions }: Props) {
                                   ))}
                                 </div>
                                 <MenuButton disabled={i === 0} onClick={() => actions.moveSection(section.id, -1)}>Move section up</MenuButton>
-                                <MenuButton disabled={i === index.sections.length - 1} onClick={() => actions.moveSection(section.id, 1)}>Move section down</MenuButton>
+                                <MenuButton disabled={i === view.sections.length - 1} onClick={() => actions.moveSection(section.id, 1)}>Move section down</MenuButton>
                                 <MenuButton
                                   disabled={!pageIds.length}
                                   onClick={() => { setMenu(null); actions.exportPagesPdf(pageIds, section.name); }}
                                 >
                                   Export section as PDF
                                 </MenuButton>
+                                {notebooks.length > 1 && view.sections.length > 1 && (
+                                  <NotebookSelect
+                                    label="Move to notebook"
+                                    notebooks={notebooks}
+                                    current={section.notebookId}
+                                    onChange={(id) => { setMenu(null); actions.moveSectionToNotebook(section.id, id); }}
+                                  />
+                                )}
                                 <MenuButton
                                   danger
-                                  disabled={index.sections.length < 2}
+                                  disabled={view.sections.length < 2}
                                   onClick={() => { setMenu(null); actions.deleteSection(section.id); }}
                                 >
                                   Delete section…
@@ -443,12 +461,14 @@ function PageCard(
 function PageMenu({
   page,
   sections,
+  notebooks,
   actions,
   close,
   startRename,
 }: {
   page: PageMeta;
   sections: Section[];
+  notebooks: Notebook[];
   actions: PanelActions;
   close(): void;
   startRename(): void;
@@ -473,6 +493,14 @@ function PageMenu({
             ))}
           </select>
         </label>
+      )}
+      {notebooks.length > 1 && (
+        <NotebookSelect
+          label="Notebook"
+          notebooks={notebooks}
+          current={page.notebookId}
+          onChange={(id) => { close(); actions.movePageToNotebook(page.id, id); }}
+        />
       )}
       <Segmented<Orientation>
         label="Page"
@@ -602,5 +630,146 @@ function InlineInput({ initial, onDone }: { initial: string; onDone(value: strin
       }}
       onBlur={() => finish(value)}
     />
+  );
+}
+
+function NotebookSelect({
+  label,
+  notebooks,
+  current,
+  onChange,
+}: {
+  label: string;
+  notebooks: Notebook[];
+  current: string;
+  onChange(id: string): void;
+}) {
+  return (
+    <label className="a5-menu-field">
+      <span>{label}</span>
+      <select value={current} onChange={(e) => e.target.value !== current && onChange(e.target.value)}>
+        {notebooks.map((n) => (
+          <option key={n.id} value={n.id}>
+            {n.title}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** Sidebar header: which notebook is open, a list to switch, and the notebook's own settings. */
+export function NotebookSwitcher({
+  view,
+  notebooks,
+  actions,
+}: {
+  view: NotebookView;
+  notebooks: Notebook[];
+  actions: PanelActions;
+}) {
+  const [open, setOpen] = useState<"list" | "settings" | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const { notebook } = view;
+  const i = notebooks.findIndex((n) => n.id === notebook.id);
+  const setDefaults = (patch: Partial<PageDefaults>) =>
+    actions.updateNotebook(notebook.id, { defaults: { ...notebook.defaults, ...patch } });
+  const move = (dir: -1 | 1) => {
+    const ids = notebooks.map((n) => n.id);
+    actions.reorderNotebooks(arrayMove(ids, i, i + dir));
+  };
+
+  return (
+    <div className="a5-notebook-bar" style={{ ["--tab" as string]: notebook.color }}>
+      {renaming ? (
+        <InlineInput
+          initial={notebook.title}
+          onDone={(title) => {
+            setRenaming(false);
+            if (title) actions.updateNotebook(notebook.id, { title });
+          }}
+        />
+      ) : (
+        <div className="a5-menu-anchor a5-notebook-anchor">
+          <button className="a5-notebook-current" onClick={() => setOpen("list")} aria-haspopup="menu" title="Switch notebook">
+            <span className="a5-notebook-dot" />
+            <span className="a5-notebook-name">{notebook.title}</span>
+            {ChevronDown}
+          </button>
+          {open === "list" && (
+            <Popover close={() => setOpen(null)}>
+              {notebooks.map((n) => (
+                <button
+                  key={n.id}
+                  role="menuitemradio"
+                  aria-checked={n.id === notebook.id}
+                  className={`a5-menu-item a5-notebook-item ${n.id === notebook.id ? "is-active" : ""}`}
+                  onClick={() => {
+                    setOpen(null);
+                    actions.switchNotebook(n.id);
+                  }}
+                >
+                  <span className="a5-notebook-dot" style={{ ["--tab" as string]: n.color }} />
+                  {n.title}
+                </button>
+              ))}
+              <div className="a5-menu-sep" />
+              <MenuButton onClick={() => { setOpen(null); actions.addNotebook(); }}>New notebook…</MenuButton>
+            </Popover>
+          )}
+        </div>
+      )}
+      <div className="a5-menu-anchor">
+        <button className="a5-icon-btn" title="Notebook options" onClick={() => setOpen("settings")}>
+          {MoreIcon}
+        </button>
+        {open === "settings" && (
+          <Popover close={() => setOpen(null)}>
+            <MenuButton onClick={() => { setOpen(null); setRenaming(true); }}>Rename notebook</MenuButton>
+            <div className="a5-menu-row">
+              {SECTION_COLORS.map((c) => (
+                <button
+                  key={c}
+                  className={`a5-swatch ${c === notebook.color ? "is-active" : ""}`}
+                  style={{ background: c }}
+                  aria-label={`Notebook colour ${c}`}
+                  onClick={() => actions.updateNotebook(notebook.id, { color: c })}
+                />
+              ))}
+            </div>
+            <div className="a5-menu-label">New pages start as</div>
+            <Segmented<Orientation>
+              label="Page"
+              value={notebook.defaults.orientation}
+              options={[["portrait", "Portrait"], ["landscape", "Landscape"]]}
+              onChange={(orientation) => setDefaults({ orientation })}
+            />
+            <Segmented<Binding>
+              label="Discs"
+              value={notebook.defaults.binding}
+              options={[["left", "Left"], ["right", "Right"], ["none", "None"]]}
+              onChange={(binding) => setDefaults({ binding })}
+            />
+            <Segmented<Paper>
+              label="Paper"
+              value={notebook.defaults.paper}
+              options={[["blank", "Blank"], ["dots", "Dots"], ["lines", "Lines"], ["grid", "Grid"]]}
+              onChange={(paper) => setDefaults({ paper })}
+            />
+            <div className="a5-menu-sep" />
+            {notebooks.length > 1 && (
+              <div className="a5-menu-row">
+                <MenuButton disabled={i === 0} onClick={() => move(-1)}>Move up</MenuButton>
+                <MenuButton disabled={i === notebooks.length - 1} onClick={() => move(1)}>Move down</MenuButton>
+              </div>
+            )}
+            <MenuButton onClick={() => { setOpen(null); actions.backupNotebook(); }}>Back up this notebook</MenuButton>
+            <MenuButton danger disabled={notebooks.length < 2} onClick={() => { setOpen(null); actions.deleteNotebook(notebook.id); }}>
+              Delete notebook…
+            </MenuButton>
+          </Popover>
+        )}
+      </div>
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import { convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import type { BinaryFileData, DataURL } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement, FileId } from "@excalidraw/excalidraw/element/types";
 import type { Orientation, PageContent } from "./types";
-import { pagePixelSize, pageSize, randomId } from "./page";
+import { dataUrlBytes, pagePixelSize, pageSize, sha1Hex } from "./page";
 
 export interface ScanImage {
   dataURL: string;
@@ -79,10 +79,10 @@ export const orientationFor = (scan: ScanImage): Orientation =>
  * aspect ratio is within 4% of A5 are stretched to the exact page edges, so a
  * scanned A5 sheet lines up 1:1 with the printed page.
  */
-export function scanToElement(scan: ScanImage, orientation: Orientation): {
+export async function scanToElement(scan: ScanImage, orientation: Orientation): Promise<{
   element: ExcalidrawElement;
   file: BinaryFileData;
-} {
+}> {
   const page = pageSize(orientation);
   const pageAspect = page.width / page.height;
   const aspect = scan.width / scan.height;
@@ -92,7 +92,8 @@ export function scanToElement(scan: ScanImage, orientation: Orientation): {
     if (aspect > pageAspect) height = page.width / aspect;
     else width = page.height * aspect;
   }
-  const fileId = randomId() as FileId;
+  // Named by a hash of its bytes, like images Excalidraw adds itself.
+  const fileId = (await sha1Hex(dataUrlBytes(scan.dataURL))) as FileId;
   const [element] = convertToExcalidrawElements([
     {
       type: "image",
@@ -110,7 +111,7 @@ export function scanToElement(scan: ScanImage, orientation: Orientation): {
   };
 }
 
-export function contentFromScan(scan: ScanImage, orientation: Orientation): PageContent {
-  const { element, file } = scanToElement(scan, orientation);
+export async function contentFromScan(scan: ScanImage, orientation: Orientation): Promise<PageContent> {
+  const { element, file } = await scanToElement(scan, orientation);
   return { elements: [element], files: { [file.id]: file } };
 }

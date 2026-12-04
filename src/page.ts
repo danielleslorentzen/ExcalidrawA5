@@ -28,8 +28,41 @@ export const pagePixelSize = (orientation: Orientation) => {
   return { width: Math.round(width * PRINT_SCALE), height: Math.round(height * PRINT_SCALE) };
 };
 
-export const randomId = () =>
-  crypto.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+/** 15 characters of [a-z0-9]: the record id form PocketBase accepts. */
+export const randomId = (): string => {
+  const bytes = crypto.getRandomValues(new Uint8Array(15));
+  // 252 is the largest multiple of 36 below 256; redraw above it to avoid bias.
+  let out = "";
+  for (const b of bytes) out += ID_CHARS[b % 36];
+  return out.length === 15 && bytes.every((b) => b < 252) ? out : randomId();
+};
+
+const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** SHA-1 of some bytes as lowercase hex: how Excalidraw names image files. */
+export const sha1Hex = async (data: BufferSource) => hex(await crypto.subtle.digest("SHA-1", data));
+
+/** Bytes of a data: URL. */
+export const dataUrlBytes = (dataURL: string) => {
+  const b64 = dataURL.slice(dataURL.indexOf(",") + 1);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
+
+/**
+ * A stable new-style id for an id from before v2 (UUIDs). The same old id
+ * always maps to the same new one, so restoring an old backup after the
+ * upgrade replaces the migrated pages instead of duplicating them.
+ */
+export async function legacyId(oldId: string) {
+  if (/^[a-z0-9]{15}$/.test(oldId)) return oldId;
+  const digest = await sha1Hex(new TextEncoder().encode(`a5x-legacy:${oldId}`));
+  return BigInt(`0x${digest}`).toString(36).padStart(15, "0").slice(-15);
+}
 
 export const defaultPageTitle = () =>
   new Date().toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });

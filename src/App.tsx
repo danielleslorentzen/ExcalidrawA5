@@ -20,21 +20,39 @@ import type {
 } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import { onLaunchFiles, takeSharedFiles } from "./incoming";
-import type { NotebookBackup, NotebookIndex, PageContent, PageMeta, Section } from "./types";
+import type { Catalog, Notebook, PageContent, PageMeta, Section } from "./types";
 import {
-  SECTION_COLORS,
-  deletePage as deletePageData,
-  emptyContent,
-  loadIndex,
+  deletePageData,
+  getFiles,
+  loadLastOpen,
   loadPage,
+  loadStoredPage,
   loadThumbs,
-  newPageMeta,
-  newSection,
   requestPersistentStorage,
-  saveIndex,
+  saveChanges,
+  saveLastOpen,
   savePage,
   saveThumb,
+  type LastOpen,
 } from "./storage";
+import {
+  SECTION_COLORS,
+  diffCatalog,
+  ensurePage,
+  insertPages,
+  mergeRecords,
+  newNotebook,
+  newPageMeta,
+  newSection,
+  pagesInSection,
+  removeNotebook,
+  sortedNotebooks,
+  viewOf,
+} from "./catalog";
+import { between, byPosition, reposition } from "./positions";
+import { buildBackup, convertV1, fromV2, parseBackup, type Incoming } from "./backup";
+import { openStorage, writeIncoming } from "./migrate";
+import { ChoiceDialog, useChoice } from "./Dialog";
 import { buildPdf, buildPng, deliverFile, renderThumbnail } from "./exporting";
 import { contentFromScan, filesToScans, orientationFor, scanToElement } from "./scans";
 import { MM, RULING_MM, pageLabel, pageSize } from "./page";
@@ -50,7 +68,7 @@ import {
   useFullscreen,
   type FitMode,
 } from "./screen";
-import { PagesPanel, type Layout, type PanelActions } from "./PagesPanel";
+import { NotebookSwitcher, PagesPanel, type Layout, type PanelActions } from "./PagesPanel";
 import {
   CheckboxOffIcon,
   CheckboxOnIcon,
@@ -132,15 +150,13 @@ function saveKey(elements: readonly ExcalidrawElement[], files: BinaryFiles) {
   return `${getSceneVersion(elements)}:${present}`;
 }
 
-/** Notebook reading order: sections in order, pages in order within each. */
-const orderedPages = (index: NotebookIndex) =>
-  index.sections.flatMap((s) => index.pages.filter((p) => p.sectionId === s.id));
-
 const isMobileWidth = () => window.innerWidth < 730;
 
 export default function App() {
-  const [index, setIndex] = useState<NotebookIndex | null>(null);
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [notebookId, setNotebookId] = useState("");
   const [currentPageId, setCurrentPageId] = useState<string>("");
+  const [choice, choose] = useChoice();
   const [initialData, setInitialData] = useState<ExcalidrawInitialDataState | null>(null);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -160,7 +176,9 @@ export default function App() {
   /** Set until the first onChange after load, which records the page's existing text. */
   const textBaselinePending = useRef(true);
 
-  const indexRef = useRef<NotebookIndex | null>(null);
+  const catalogRef = useRef<Catalog | null>(null);
+  const notebookRef = useRef("");
+  const lastOpen = useRef<LastOpen>({ pages: {} });
   const currentRef = useRef("");
   const pending = useRef<{ pageId: string; elements: readonly ExcalidrawElement[]; files: BinaryFiles; key: string } | null>(null);
   const saveTimer = useRef(0);
@@ -172,27 +190,50 @@ export default function App() {
   const sceneInput = useRef<HTMLInputElement>(null);
   const backupInput = useRef<HTMLInputElement>(null);
 
-  // ---------- notebook index ----------
+  // ---------- catalog (all notebooks, sections and pages) ----------
 
-  const mutateIndex = useCallback((fn: (idx: NotebookIndex) => NotebookIndex) => {
-    const prev = indexRef.current;
+  /**
+   * Applies a change to the catalog. Records must be replaced, never mutated:
+   * changed ones are found by reference, stamped and saved individually.
+   */
+  const mutate = useCallback((fn: (cat: Catalog) => Catalog) => {
+    const prev = catalogRef.current;
     if (!prev) return prev;
-    const next = fn(prev);
-    indexRef.current = next;
-    setIndex(next);
-    void saveIndex(next);
+    const { next, changes } = diffCatalog(prev, fn(prev));
+    catalogRef.current = next;
+    setCatalog(next);
+    if (changes.put.length || changes.del.length) void saveChanges(changes);
     return next;
   }, []);
 
-  const metaOf = (id: string) => indexRef.current?.pages.find((p) => p.id === id);
+  const metaOf = (id: string) => catalogRef.current?.pages.find((p) => p.id === id);
+  const sectionOf = (id: string) => catalogRef.current?.sections.find((s) => s.id === id);
+  const notebookOf = (id: string) => catalogRef.current?.notebooks.find((n) => n.id === id);
+  /** The open notebook, its sections and pages in order. */
+  const currentView = () => viewOf(catalogRef.current!, notebookRef.current)!;
+
+  const rememberPage = (id: string) => {
+    const meta = metaOf(id);
+    if (!meta) return;
+    lastOpen.current = { notebookId: meta.notebookId, pages: { ...lastOpen.current.pages, [meta.notebookId]: id } };
+    void saveLastOpen(lastOpen.current);
+  };
 
   // ---------- startup ----------
 
   useEffect(() => {
     void requestPersistentStorage();
     (async () => {
-      const idx = await loadIndex();
-      const id = idx.pages.some((p) => p.id === idx.lastPageId) ? idx.lastPageId! : orderedPages(idx)[0].id;
+      let cat = await openStorage();
+      const last = await loadLastOpen();
+      const nbId = cat.notebooks.some((n) => n.id === last.notebookId) ? last.notebookId! : sortedNotebooks(cat)[0].id;
+      const ensured = ensurePage(cat, nbId);
+      if (ensured.cat !== cat) {
+        await saveChanges(diffCatalog(cat, ensured.cat).changes);
+        cat = ensured.cat;
+      }
+      const remembered = last.pages[nbId];
+      const id = cat.pages.some((p) => p.id === remembered && p.notebookId === nbId) ? remembered : ensured.pageId;
       const content = await loadPage(id);
       const prefs = readJSON<Partial<AppState>>(PREFS_KEY, {});
       // Saved widths from before the finer presets (or none yet) → the medium preset.
@@ -200,9 +241,12 @@ export default function App() {
       if (!presets.includes(prefs.currentItemStrokeWidth as number)) {
         prefs.currentItemStrokeWidth = STROKE_PRESETS.bold;
       }
-      indexRef.current = idx;
+      catalogRef.current = cat;
+      notebookRef.current = nbId;
+      lastOpen.current = last;
       currentRef.current = id;
-      setIndex(idx);
+      setCatalog(cat);
+      setNotebookId(nbId);
       setCurrentPageId(id);
       setInitialData({
         elements: restoreElements(content.elements, null),
@@ -211,7 +255,7 @@ export default function App() {
         scrollToContent: false,
       });
       lastSavedKey.current = saveKey(content.elements, content.files);
-      setThumbs(await loadThumbs(idx.pages.map((p) => p.id)));
+      setThumbs(await loadThumbs(cat.pages.map((p) => p.id)));
     })();
   }, []);
 
@@ -283,12 +327,10 @@ export default function App() {
     const content = toContent(p.elements, p.files);
     await savePage(p.pageId, content);
     if (p.pageId === currentRef.current) lastSavedKey.current = p.key;
-    mutateIndex((idx) => ({
-      ...idx,
-      pages: idx.pages.map((m) => (m.id === p.pageId ? { ...m, updatedAt: Date.now() } : m)),
-    }));
+    // A new object marks the page changed (updatedAt + dirty are stamped by mutate).
+    mutate((cat) => ({ ...cat, pages: cat.pages.map((m) => (m.id === p.pageId ? { ...m } : m)) }));
     scheduleThumb(p.pageId, content);
-  }, [mutateIndex, scheduleThumb]);
+  }, [mutate, scheduleThumb]);
 
   // Save before the tab is hidden or closed (important on mobile).
   useEffect(() => {
@@ -385,6 +427,11 @@ export default function App() {
         await flushSave();
         const content = await loadPage(id);
         const elements = restoreElements(content.elements, null);
+        const meta = metaOf(id);
+        if (meta && meta.notebookId !== notebookRef.current) {
+          notebookRef.current = meta.notebookId;
+          setNotebookId(meta.notebookId);
+        }
         currentRef.current = id;
         setCurrentPageId(id);
         api.addFiles(Object.values(content.files));
@@ -398,12 +445,12 @@ export default function App() {
         textBaselinePending.current = false;
         lastSavedKey.current = saveKey(elements, api.getFiles());
         fitPage(metaOf(id));
-        mutateIndex((idx) => ({ ...idx, lastPageId: id }));
+        rememberPage(id);
       } finally {
         switching.current = false;
       }
     },
-    [api, flushSave, fitPage, mutateIndex],
+    [api, flushSave, fitPage],
   );
 
   const closeSidebarIfFloating = useCallback(() => {
@@ -412,9 +459,8 @@ export default function App() {
 
   const step = useCallback(
     (dir: -1 | 1) => {
-      const idx = indexRef.current;
-      if (!idx) return;
-      const order = orderedPages(idx);
+      if (!catalogRef.current) return;
+      const order = currentView().pages;
       const i = order.findIndex((p) => p.id === currentRef.current);
       const target = order[i + dir];
       if (target) void showPage(target.id);
@@ -519,187 +565,286 @@ export default function App() {
 
   // ---------- page operations ----------
 
-  /** Inserts new pages right after `afterId` (or at the end of the section). */
-  const insertPages = (idx: NotebookIndex, metas: PageMeta[], afterId?: string): NotebookIndex => {
-    const pages = [...idx.pages];
-    let at = afterId ? pages.findIndex((p) => p.id === afterId) + 1 : 0;
-    if (!afterId || at === 0) {
-      const sectionId = metas[0].sectionId;
-      const last = pages.map((p) => p.sectionId).lastIndexOf(sectionId);
-      at = last === -1 ? pages.length : last + 1;
-    }
-    pages.splice(at, 0, ...metas);
-    return { ...idx, pages };
-  };
-
   const addPage = useCallback(
     async (sectionId?: string) => {
+      const view = currentView();
       const current = metaOf(currentRef.current);
-      const section = sectionId ?? current?.sectionId ?? indexRef.current!.sections[0].id;
-      const meta = newPageMeta(section, current ? { orientation: current.orientation, binding: current.binding, paper: current.paper } : {});
-      await savePage(meta.id, emptyContent());
-      const afterId = current && current.sectionId === section ? current.id : undefined;
-      mutateIndex((idx) => insertPages(idx, [meta], afterId));
+      const section =
+        view.sections.find((s) => s.id === (sectionId ?? current?.sectionId)) ?? view.sections[0];
+      const meta = newPageMeta(section, view.notebook.defaults);
+      const afterId = current && current.sectionId === section.id ? current.id : undefined;
+      mutate((cat) => insertPages(cat, section, [meta], afterId));
       await showPage(meta.id);
       return meta;
     },
-    [mutateIndex, showPage],
+    [mutate, showPage],
+  );
+
+  /** Before the open page leaves this notebook (deleted or moved): open its neighbour, or a new page. */
+  const leavePage = useCallback(
+    async (ids: Set<string>, fallbackSectionId?: string) => {
+      if (!ids.has(currentRef.current)) return;
+      pending.current = null;
+      const order = currentView().pages;
+      const i = order.findIndex((p) => p.id === currentRef.current);
+      const rest = (list: PageMeta[]) => list.find((p) => !ids.has(p.id));
+      const neighbour = rest(order.slice(i + 1)) ?? rest(order.slice(0, i).reverse());
+      if (neighbour) await showPage(neighbour.id);
+      else await addPage(fallbackSectionId);
+    },
+    [addPage, showPage],
   );
 
   const deletePage = useCallback(
     async (id: string) => {
       const meta = metaOf(id);
       if (!meta || !confirm(`Delete “${pageLabel(meta)}”? This can't be undone.`)) return;
-      const idx = indexRef.current!;
-      const order = orderedPages(idx);
-      if (id === currentRef.current) {
-        pending.current = null;
-        const i = order.findIndex((p) => p.id === id);
-        const neighbour = order[i + 1] ?? order[i - 1];
-        if (neighbour) await showPage(neighbour.id);
-        else await addPage(meta.sectionId);
-      }
-      mutateIndex((x) => ({ ...x, pages: x.pages.filter((p) => p.id !== id) }));
+      await leavePage(new Set([id]), meta.sectionId);
+      mutate((cat) => ({ ...cat, pages: cat.pages.filter((p) => p.id !== id) }));
       await deletePageData(id);
     },
-    [addPage, mutateIndex, showPage],
+    [leavePage, mutate],
   );
 
   const duplicatePage = useCallback(
     async (id: string) => {
       await flushSave();
       const meta = metaOf(id);
-      if (!meta) return;
-      const copy = newPageMeta(meta.sectionId, { ...meta, title: `${meta.title} (copy)` });
+      const section = meta && sectionOf(meta.sectionId);
+      if (!meta || !section) return;
+      const copy = newPageMeta(section, { ...meta, title: `${meta.title} (copy)` });
       await savePage(copy.id, await loadPage(id));
-      mutateIndex((idx) => insertPages(idx, [copy], id));
+      mutate((cat) => insertPages(cat, section, [copy], id));
       scheduleThumb(copy.id);
       await showPage(copy.id);
     },
-    [flushSave, mutateIndex, scheduleThumb, showPage],
+    [flushSave, mutate, scheduleThumb, showPage],
   );
 
   const updatePage = useCallback(
     (id: string, patch: Partial<PageMeta>) => {
       const before = metaOf(id);
-      mutateIndex((idx) => ({ ...idx, pages: idx.pages.map((p) => (p.id === id ? { ...p, ...patch, updatedAt: Date.now() } : p)) }));
+      mutate((cat) => ({ ...cat, pages: cat.pages.map((p) => (p.id === id ? { ...p, ...patch } : p)) }));
       if (patch.orientation && before && patch.orientation !== before.orientation) {
         scheduleThumb(id);
         if (id === currentRef.current) fitPage(metaOf(id));
       }
     },
-    [fitPage, mutateIndex, scheduleThumb],
+    [fitPage, mutate, scheduleThumb],
   );
+
+  /** One step up or down among its siblings: only the moved record gets a new position. */
+  const stepPosition = <T extends { id: string; position: string }>(siblings: T[], id: string, dir: -1 | 1) => {
+    const i = siblings.findIndex((s) => s.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= siblings.length) return null;
+    return dir < 0
+      ? between(siblings[j - 1]?.position, siblings[j].position)
+      : between(siblings[j].position, siblings[j + 1]?.position);
+  };
 
   const movePage = useCallback(
     (id: string, dir: -1 | 1) =>
-      mutateIndex((idx) => {
-        const pages = [...idx.pages];
-        const i = pages.findIndex((p) => p.id === id);
-        let j = i + dir;
-        while (j >= 0 && j < pages.length && pages[j].sectionId !== pages[i].sectionId) j += dir;
-        if (j < 0 || j >= pages.length) return idx;
-        [pages[i], pages[j]] = [pages[j], pages[i]];
-        return { ...idx, pages };
+      mutate((cat) => {
+        const meta = cat.pages.find((p) => p.id === id);
+        const position = meta && stepPosition(pagesInSection(cat, meta.sectionId), id, dir);
+        if (!position) return cat;
+        return { ...cat, pages: cat.pages.map((p) => (p.id === id ? { ...p, position } : p)) };
       }),
-    [mutateIndex],
+    [mutate],
   );
 
   const movePageToSection = useCallback(
     (id: string, sectionId: string) =>
-      mutateIndex((idx) => {
-        const page = idx.pages.find((p) => p.id === id);
-        if (!page) return idx;
-        const rest = idx.pages.filter((p) => p.id !== id);
-        return insertPages({ ...idx, pages: rest }, [{ ...page, sectionId }]);
+      mutate((cat) => {
+        const page = cat.pages.find((p) => p.id === id);
+        const section = cat.sections.find((s) => s.id === sectionId);
+        return page && section ? insertPages(cat, section, [page]) : cat;
       }),
-    [mutateIndex],
+    [mutate],
   );
 
   const reorderPages = useCallback(
     (layout: Layout) =>
-      mutateIndex((idx) => {
-        const byId = new Map(idx.pages.map((p) => [p.id, p]));
-        const placed = new Set<string>();
-        const pages: PageMeta[] = [];
-        for (const s of idx.sections) {
-          for (const id of layout[s.id] ?? []) {
+      mutate((cat) => {
+        const byId = new Map(cat.pages.map((p) => [p.id, p]));
+        const changed = new Map<string, PageMeta>();
+        for (const [sectionId, ids] of Object.entries(layout)) {
+          const section = cat.sections.find((s) => s.id === sectionId);
+          if (!section) continue;
+          const items = ids.flatMap((id) => {
             const p = byId.get(id);
-            if (p && !placed.has(id)) {
-              placed.add(id);
-              pages.push(p.sectionId === s.id ? p : { ...p, sectionId: s.id });
+            return p ? [{ id, position: p.sectionId === sectionId ? p.position : null }] : [];
+          });
+          const keys = reposition(items);
+          for (const { id } of items) {
+            const p = byId.get(id)!;
+            if (keys.has(id) || p.sectionId !== sectionId) {
+              changed.set(id, { ...p, sectionId, notebookId: section.notebookId, position: keys.get(id) ?? p.position });
             }
           }
         }
-        // Never drop a page that the layout somehow missed.
-        for (const p of idx.pages) if (!placed.has(p.id)) pages.push(p);
-        return { ...idx, pages };
+        return changed.size ? { ...cat, pages: cat.pages.map((p) => changed.get(p.id) ?? p) } : cat;
       }),
-    [mutateIndex],
+    [mutate],
   );
 
   const reorderSections = useCallback(
     (ids: string[]) =>
-      mutateIndex((idx) => {
-        const rank = new Map(ids.map((id, i) => [id, i]));
-        const sections = [...idx.sections].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
-        return { ...idx, sections };
+      mutate((cat) => {
+        const keys = reposition(ids.flatMap((id) => cat.sections.filter((s) => s.id === id)));
+        return keys.size ? { ...cat, sections: cat.sections.map((s) => (keys.has(s.id) ? { ...s, position: keys.get(s.id)! } : s)) } : cat;
       }),
-    [mutateIndex],
+    [mutate],
   );
 
   const addSection = useCallback(async () => {
     const name = prompt("Name for the new section (like a tab divider):", "New section")?.trim();
     if (!name) return;
-    const idx = indexRef.current!;
-    const section = newSection(name, SECTION_COLORS[idx.sections.length % SECTION_COLORS.length]);
-    mutateIndex((x) => ({ ...x, sections: [...x.sections, section] }));
+    const section = newSection(catalogRef.current!, notebookRef.current, name);
+    mutate((cat) => ({ ...cat, sections: [...cat.sections, section] }));
     await addPage(section.id);
-  }, [addPage, mutateIndex]);
+  }, [addPage, mutate]);
 
   const updateSection = useCallback(
     (id: string, patch: Partial<Section>) =>
-      mutateIndex((idx) => ({ ...idx, sections: idx.sections.map((s) => (s.id === id ? { ...s, ...patch } : s)) })),
-    [mutateIndex],
+      mutate((cat) => ({ ...cat, sections: cat.sections.map((s) => (s.id === id ? { ...s, ...patch } : s)) })),
+    [mutate],
   );
 
   const moveSection = useCallback(
     (id: string, dir: -1 | 1) =>
-      mutateIndex((idx) => {
-        const sections = [...idx.sections];
-        const i = sections.findIndex((s) => s.id === id);
-        const j = i + dir;
-        if (j < 0 || j >= sections.length) return idx;
-        [sections[i], sections[j]] = [sections[j], sections[i]];
-        return { ...idx, sections };
+      mutate((cat) => {
+        const section = cat.sections.find((s) => s.id === id);
+        const siblings = byPosition(cat.sections.filter((s) => s.notebookId === section?.notebookId));
+        const position = section && stepPosition(siblings, id, dir);
+        if (!position) return cat;
+        return { ...cat, sections: cat.sections.map((s) => (s.id === id ? { ...s, position } : s)) };
       }),
-    [mutateIndex],
+    [mutate],
   );
 
   const deleteSection = useCallback(
     async (id: string) => {
-      const idx = indexRef.current!;
-      const section = idx.sections.find((s) => s.id === id);
-      const pages = idx.pages.filter((p) => p.sectionId === id);
-      if (!section || idx.sections.length < 2) return;
+      const view = currentView();
+      const section = view.sections.find((s) => s.id === id);
+      const pages = view.pages.filter((p) => p.sectionId === id);
+      if (!section || view.sections.length < 2) return;
       if (!confirm(`Delete section “${section.name}” and its ${pages.length} page(s)? This can't be undone.`)) return;
-      if (pages.some((p) => p.id === currentRef.current)) {
-        pending.current = null;
-        const other = orderedPages(idx).find((p) => p.sectionId !== id);
-        if (other) await showPage(other.id);
-        else {
-          const fallback = idx.sections.find((s) => s.id !== id)!;
-          await addPage(fallback.id);
-        }
-      }
-      mutateIndex((x) => ({
-        ...x,
-        sections: x.sections.filter((s) => s.id !== id),
-        pages: x.pages.filter((p) => p.sectionId !== id),
+      await leavePage(new Set(pages.map((p) => p.id)), view.sections.find((s) => s.id !== id)!.id);
+      mutate((cat) => ({
+        ...cat,
+        sections: cat.sections.filter((s) => s.id !== id),
+        pages: cat.pages.filter((p) => p.sectionId !== id),
       }));
       await Promise.all(pages.map((p) => deletePageData(p.id)));
     },
-    [addPage, mutateIndex, showPage],
+    [leavePage, mutate],
+  );
+
+  // ---------- notebooks ----------
+
+  const switchNotebook = useCallback(
+    async (id: string) => {
+      if (id === notebookRef.current || !notebookOf(id)) return;
+      await flushSave();
+      const ensured = ensurePage(catalogRef.current!, id);
+      if (ensured.cat !== catalogRef.current) mutate(() => ensured.cat);
+      const remembered = lastOpen.current.pages[id];
+      const target = metaOf(remembered)?.notebookId === id ? remembered : ensured.pageId;
+      await showPage(target);
+    },
+    [flushSave, mutate, showPage],
+  );
+
+  const addNotebook = useCallback(async () => {
+    const title = prompt("Name for the new notebook:", "New notebook")?.trim();
+    if (!title) return;
+    await flushSave();
+    const cat0 = catalogRef.current!;
+    const notebook = newNotebook(cat0, title, SECTION_COLORS[cat0.notebooks.length % SECTION_COLORS.length]);
+    const withNotebook = { ...cat0, notebooks: [...cat0.notebooks, notebook] };
+    const { cat, pageId } = ensurePage(withNotebook, notebook.id);
+    mutate(() => cat);
+    await showPage(pageId);
+  }, [flushSave, mutate, showPage]);
+
+  const updateNotebook = useCallback(
+    (id: string, patch: Partial<Notebook>) =>
+      mutate((cat) => ({ ...cat, notebooks: cat.notebooks.map((n) => (n.id === id ? { ...n, ...patch } : n)) })),
+    [mutate],
+  );
+
+  const deleteNotebook = useCallback(
+    async (id: string) => {
+      const cat0 = catalogRef.current!;
+      const notebook = notebookOf(id);
+      if (!notebook || cat0.notebooks.length < 2) return;
+      const count = cat0.pages.filter((p) => p.notebookId === id).length;
+      if (!confirm(`Delete notebook “${notebook.title}” and its ${count} page(s)? This can't be undone.\n\nTip: back it up first from the notebook menu.`)) return;
+      if (id === notebookRef.current) {
+        const other = sortedNotebooks(cat0).find((n) => n.id !== id)!;
+        await switchNotebook(other.id);
+      }
+      const { cat, pageIds } = removeNotebook(catalogRef.current!, id);
+      mutate(() => cat);
+      await Promise.all(pageIds.map((p) => deletePageData(p)));
+    },
+    [mutate, switchNotebook],
+  );
+
+  const reorderNotebooks = useCallback(
+    (ids: string[]) =>
+      mutate((cat) => {
+        const keys = reposition(ids.flatMap((id) => cat.notebooks.filter((n) => n.id === id)));
+        return keys.size ? { ...cat, notebooks: cat.notebooks.map((n) => (keys.has(n.id) ? { ...n, position: keys.get(n.id)! } : n)) } : cat;
+      }),
+    [mutate],
+  );
+
+  /** Moves a page to the end of another notebook's first section. */
+  const movePageToNotebook = useCallback(
+    async (id: string, targetId: string) => {
+      const meta = metaOf(id);
+      const target = viewOf(catalogRef.current!, targetId);
+      if (!meta || !target || meta.notebookId === targetId) return;
+      await flushSave();
+      await leavePage(new Set([id]), meta.sectionId);
+      let cat = catalogRef.current!;
+      let section = target.sections[0];
+      if (!section) {
+        section = newSection(cat, targetId, "Notes", target.notebook.color);
+        cat = { ...cat, sections: [...cat.sections, section] };
+      }
+      const page = cat.pages.find((p) => p.id === id)!;
+      mutate(() => insertPages(cat, section, [page]));
+      toast(`Moved to “${target.notebook.title}”.`);
+    },
+    [flushSave, leavePage, mutate],
+  );
+
+  /** Moves a section and its pages to the end of another notebook. */
+  const moveSectionToNotebook = useCallback(
+    async (id: string, targetId: string) => {
+      const section = sectionOf(id);
+      const target = notebookOf(targetId);
+      const view = currentView();
+      if (!section || !target || section.notebookId === targetId || view.sections.length < 2) return;
+      await flushSave();
+      const pageIds = new Set(view.pages.filter((p) => p.sectionId === id).map((p) => p.id));
+      await leavePage(pageIds, view.sections.find((s) => s.id !== id)!.id);
+      mutate((cat) => {
+        const siblings = byPosition(cat.sections.filter((s) => s.notebookId === targetId));
+        const position = between(siblings.at(-1)?.position, null);
+        return {
+          ...cat,
+          sections: cat.sections.map((s) => (s.id === id ? { ...s, notebookId: targetId, position } : s)),
+          pages: cat.pages.map((p) => (pageIds.has(p.id) ? { ...p, notebookId: targetId } : p)),
+        };
+      });
+      toast(`Moved to “${target.title}”.`);
+    },
+    [flushSave, leavePage, mutate],
   );
 
   // ---------- export ----------
@@ -746,12 +891,13 @@ export default function App() {
         if (!scans.length) return "No images or PDFs found in that selection.";
         await flushSave();
         const current = metaOf(currentRef.current)!;
+        const section = sectionOf(current.sectionId)!;
         const currentEmpty = api.getSceneElements().length === 0;
         let rest = scans;
         if (currentEmpty) {
           const orientation = orientationFor(scans[0]);
           if (orientation !== current.orientation) updatePage(current.id, { orientation });
-          const { element, file } = scanToElement(scans[0], orientation);
+          const { element, file } = await scanToElement(scans[0], orientation);
           api.addFiles([file]);
           api.updateScene({ elements: [element], captureUpdate: CaptureUpdateAction.IMMEDIATELY });
           rest = scans.slice(1);
@@ -759,24 +905,23 @@ export default function App() {
         const metas: PageMeta[] = [];
         for (const [i, scan] of rest.entries()) {
           const orientation = orientationFor(scan);
-          const meta = newPageMeta(current.sectionId, {
+          const meta = newPageMeta(section, {
             orientation,
             binding: current.binding,
             paper: "blank",
             title: rest.length > 1 || currentEmpty ? `Scan ${i + (currentEmpty ? 2 : 1)}` : "Scan",
           });
-          const content = contentFromScan(scan, orientation);
-          await savePage(meta.id, content);
+          await savePage(meta.id, await contentFromScan(scan, orientation));
           metas.push(meta);
         }
         if (metas.length) {
-          mutateIndex((idx) => insertPages(idx, metas, current.id));
+          mutate((cat) => insertPages(cat, section, metas, current.id));
           metas.forEach((m) => scheduleThumb(m.id));
           if (!currentEmpty) await showPage(metas[0].id);
         }
         return scans.length === 1 ? "Scan added." : `Imported ${scans.length} pages.`;
       }),
-    [api, flushSave, mutateIndex, run, scheduleThumb, showPage, updatePage],
+    [api, flushSave, mutate, run, scheduleThumb, showPage, updatePage],
   );
 
   const openExcalidrawAsPage = useCallback(
@@ -804,54 +949,71 @@ export default function App() {
 
   // ---------- backup ----------
 
-  const backupNotebook = useCallback(
-    () =>
-      run("Packing notebook…", async () => {
+  const backupNotebooks = useCallback(
+    (all: boolean) =>
+      run("Packing backup…", async () => {
         await flushSave();
-        const idx = indexRef.current!;
-        const pages: Record<string, PageContent> = {};
-        for (const p of idx.pages) pages[p.id] = await loadPage(p.id);
-        const backup: NotebookBackup = { format: "a5excalidraw-notebook", version: 1, exportedAt: Date.now(), index: idx, pages };
+        const cat = catalogRef.current!;
+        const ids = all ? cat.notebooks.map((n) => n.id) : [notebookRef.current];
+        const backup = await buildBackup(cat, ids, loadStoredPage, getFiles);
         const date = new Date().toISOString().slice(0, 10);
-        await deliverFile(new Blob([JSON.stringify(backup)], { type: "application/json" }), `a5-notebook-${date}`, "json");
-        return `Backed up ${idx.pages.length} pages.`;
+        const name = all ? `a5-notebooks-${date}` : `${notebookOf(notebookRef.current)?.title ?? "notebook"}-${date}`;
+        await deliverFile(new Blob([JSON.stringify(backup)], { type: "application/json" }), name, "json");
+        const n = backup.notebooks.length;
+        return `Backed up ${n > 1 ? `${n} notebooks, ` : ""}${backup.pages.length} pages.`;
       }),
     [flushSave, run],
   );
 
   const restoreBackup = useCallback(
     async (file: File) => {
-      let backup: NotebookBackup;
-      try {
-        backup = JSON.parse(await file.text());
-        if (backup.format !== "a5excalidraw-notebook") throw new Error();
-      } catch {
+      const backup = parseBackup(await file.text());
+      if (!backup) {
         toast("That file isn't an A5 Excalidraw notebook backup.", 5000);
         return;
       }
-      const n = backup.index.pages.length;
-      if (!confirm(`Restore ${n} page(s) from this backup?\n\nPages are added to your notebook; any page that's already here is replaced by the backup copy.`)) return;
+      const cat0 = catalogRef.current!;
+      let incoming: Incoming;
+      let newNotebookRecord: Notebook | null = null;
+      if (backup.version === 2) {
+        const n = backup.notebooks.length;
+        const names = backup.notebooks.map((nb) => `“${nb.title}”`).join(", ");
+        if (!confirm(`Restore ${n === 1 ? "notebook" : `${n} notebooks`} ${names} (${backup.pages.length} pages)?\n\nNotebooks, sections and pages that are already here are replaced by the backup copy; anything else is kept.`)) return;
+        incoming = fromV2(backup);
+      } else {
+        const n = backup.index.pages.length;
+        const current = notebookOf(notebookRef.current)!;
+        const where = await choose({
+          title: `Restore ${n} page(s)`,
+          message: "This backup is from before notebooks. Where should its pages go? Pages that are already here are replaced by the backup copy.",
+          options: [
+            { value: "current", label: `Add to “${current.title}”` },
+            { value: "new", label: "New notebook" },
+          ],
+        });
+        if (!where) return;
+        let target = current;
+        if (where === "new") {
+          const date = new Date(backup.exportedAt || Date.now()).toLocaleDateString();
+          target = newNotebookRecord = newNotebook(cat0, `Restored ${date}`);
+        }
+        incoming = await convertV1(backup, target, newNotebookRecord ? { ...cat0, notebooks: [...cat0.notebooks, target] } : cat0);
+      }
       await run("Restoring…", async () => {
         await flushSave();
-        for (const p of backup.index.pages) await savePage(p.id, backup.pages[p.id] ?? emptyContent());
-        mutateIndex((idx) => {
-          const sections = [...idx.sections];
-          for (const s of backup.index.sections) {
-            const i = sections.findIndex((x) => x.id === s.id);
-            if (i >= 0) sections[i] = s;
-            else sections.push(s);
-          }
-          const incoming = new Map(backup.index.pages.map((p) => [p.id, p]));
-          const pages = idx.pages.map((p) => incoming.get(p.id) ?? p);
-          for (const p of backup.index.pages) if (!idx.pages.some((x) => x.id === p.id)) pages.push(p);
-          return { ...idx, sections, pages };
-        });
-        backup.index.pages.forEach((p) => scheduleThumb(p.id));
-        if (backup.index.pages.some((p) => p.id === currentRef.current)) await showPage(currentRef.current, { force: true });
-        return `Restored ${n} page(s).`;
+        await writeIncoming(incoming);
+        const notebooks = newNotebookRecord ? [newNotebookRecord, ...incoming.notebooks] : incoming.notebooks;
+        mutate((cat) => mergeRecords(cat, { notebooks, sections: incoming.sections, pages: incoming.pages }));
+        incoming.pages.forEach((p) => scheduleThumb(p.id));
+        if (newNotebookRecord) {
+          await switchNotebook(newNotebookRecord.id);
+        } else if (incoming.pages.some((p) => p.id === currentRef.current)) {
+          await showPage(currentRef.current, { force: true });
+        }
+        return `Restored ${incoming.pages.length} page(s).`;
       });
     },
-    [flushSave, mutateIndex, run, scheduleThumb, showPage, toast],
+    [choose, flushSave, mutate, run, scheduleThumb, showPage, switchNotebook, toast],
   );
 
   // Installed desktop app: tint the window's title bar to match the desk colour
@@ -864,7 +1026,7 @@ export default function App() {
   const incomingHandled = useRef(false);
   const restoreRef = useRef(restoreBackup);
   restoreRef.current = restoreBackup;
-  const ready = !!api && !!index;
+  const ready = !!api && !!catalog;
   useEffect(() => {
     if (!ready || incomingHandled.current) return;
     incomingHandled.current = true;
@@ -900,14 +1062,24 @@ export default function App() {
       updateSection,
       moveSection,
       deleteSection: (id) => void deleteSection(id),
+      movePageToNotebook: (id, notebookId) => void movePageToNotebook(id, notebookId),
+      moveSectionToNotebook: (id, notebookId) => void moveSectionToNotebook(id, notebookId),
+      switchNotebook: (id) => void switchNotebook(id),
+      addNotebook: () => void addNotebook(),
+      updateNotebook,
+      reorderNotebooks,
+      deleteNotebook: (id) => void deleteNotebook(id),
+      backupNotebook: () => void backupNotebooks(false),
     }),
-    [showPage, closeSidebarIfFloating, addPage, updatePage, duplicatePage, deletePage, movePage, movePageToSection, reorderPages, reorderSections, exportPagesPdf, addSection, updateSection, moveSection, deleteSection],
+    [showPage, closeSidebarIfFloating, addPage, updatePage, duplicatePage, deletePage, movePage, movePageToSection, reorderPages, reorderSections, exportPagesPdf, addSection, updateSection, moveSection, deleteSection, movePageToNotebook, moveSectionToNotebook, switchNotebook, addNotebook, updateNotebook, reorderNotebooks, deleteNotebook, backupNotebooks],
   );
 
-  const currentMeta = index?.pages.find((p) => p.id === currentPageId);
-  const order = index ? orderedPages(index) : [];
+  const view = useMemo(() => (catalog && notebookId ? viewOf(catalog, notebookId) : null), [catalog, notebookId]);
+  const notebooks = useMemo(() => (catalog ? sortedNotebooks(catalog) : []), [catalog]);
+  const currentMeta = view?.pages.find((p) => p.id === currentPageId);
+  const order = view?.pages ?? [];
   const position = order.findIndex((p) => p.id === currentPageId);
-  const currentSection = index?.sections.find((s) => s.id === currentMeta?.sectionId);
+  const currentSection = view?.sections.find((s) => s.id === currentMeta?.sectionId);
 
   const pageNav = (isMobile: boolean, placement = "") => (
     <div className={`a5-nav ${placement}`}>
@@ -941,7 +1113,7 @@ export default function App() {
     </div>
   );
 
-  if (!index || !initialData) return <div className="a5-loading">Opening notebook…</div>;
+  if (!view || !initialData) return <div className="a5-loading">Opening notebook…</div>;
 
   return (
     <div className={`a5-app ${focus ? "a5-focus" : ""} ${theme === "dark" ? "a5-dark" : ""}`}>
@@ -1071,9 +1243,14 @@ export default function App() {
             <MainMenu.Item icon={FileIcon} onSelect={() => void saveCurrentAsExcalidraw()}>
               Save page as .excalidraw
             </MainMenu.Item>
-            <MainMenu.Item icon={DownloadIcon} onSelect={() => void backupNotebook()}>
-              Back up notebook
+            <MainMenu.Item icon={DownloadIcon} onSelect={() => void backupNotebooks(false)}>
+              Back up this notebook
             </MainMenu.Item>
+            {notebooks.length > 1 && (
+              <MainMenu.Item icon={DownloadIcon} onSelect={() => void backupNotebooks(true)}>
+                Back up all notebooks
+              </MainMenu.Item>
+            )}
             <MainMenu.Item icon={UploadIcon} onSelect={() => backupInput.current?.click()}>
               Restore from backup…
             </MainMenu.Item>
@@ -1093,14 +1270,15 @@ export default function App() {
             className="a5-sidebar"
           >
             <Sidebar.Header>
-              <div className="a5-sidebar-title">Notebook</div>
+              <NotebookSwitcher view={view} notebooks={notebooks} actions={panelActions} />
             </Sidebar.Header>
-            <PagesPanel index={index} currentPageId={currentPageId} thumbs={thumbs} actions={panelActions} />
+            <PagesPanel view={view} notebooks={notebooks} currentPageId={currentPageId} thumbs={thumbs} actions={panelActions} />
           </Sidebar>
         </Excalidraw>
       </div>
       </div>
 
+      {choice && <ChoiceDialog {...choice} />}
       <input
         ref={scanInput}
         type="file"

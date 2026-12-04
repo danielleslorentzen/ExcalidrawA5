@@ -696,3 +696,127 @@ body,
     padding: 0 4px;
   }
 }
+
+/* ---------- notebooks ---------- */
+
+.a5-notebook-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.a5-notebook-anchor {
+  flex: 1;
+  min-width: 0;
+}
+.a5-notebook-current {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary-color);
+  font: inherit;
+  font-weight: 700;
+  font-size: 1rem;
+  text-align: left;
+  cursor: pointer;
+}
+.a5-notebook-current:hover {
+  background: var(--button-hover-bg, rgba(0, 0, 0, 0.05));
+}
+.a5-notebook-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.a5-notebook-dot {
+  flex: none;
+  width: 10px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--tab);
+}
+.a5-notebook-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.a5-notebook-item.is-active {
+  font-weight: 700;
+}
+.a5-menu-sep {
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--default-border-color, #e5e5e5);
+}
+.a5-menu-label {
+  padding: 6px 10px 2px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-gray-60, #6c757d);
+}
+
+/* ---------- dialog ---------- */
+
+.a5-dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.35);
+}
+.a5-dialog {
+  width: 100%;
+  max-width: 420px;
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--a5-dialog-bg, #fff);
+  color: var(--a5-dialog-fg, #1e1e1e);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+  font-family: system-ui, sans-serif;
+}
+.a5-dark .a5-dialog {
+  --a5-dialog-bg: #232329;
+  --a5-dialog-fg: #e3e3e8;
+}
+.a5-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 1.1rem;
+}
+.a5-dialog p {
+  margin: 0 0 16px;
+  line-height: 1.45;
+  font-size: 0.9rem;
+}
+.a5-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.a5-dialog-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.a5-dialog-btn.is-primary {
+  border-color: #6965db;
+  background: #6965db;
+  color: #fff;
+}
