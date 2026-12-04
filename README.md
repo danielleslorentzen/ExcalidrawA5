@@ -117,6 +117,7 @@ npm run server        # PocketBase on http://127.0.0.1:8090 (admin UI at /_/)
 npm run seed-users    # once: a superuser and two test users (server/.env.local)
 npm run test:server   # checks its access rules and hooks
 npm run build:server  # builds the app into server/pb_public, served at the server's root
+npm run deploy:server # builds and deploys it to the home server (deploy key; see server/README.md)
 ```
 
 ## Deploying to GitHub Pages

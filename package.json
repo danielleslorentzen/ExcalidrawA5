@@ -15,7 +15,8 @@
     "seed-users": "node scripts/seed-users.mjs",
     "test:server": "node scripts/test-server.mjs",
     "postinstall": "node scripts/patch-excalidraw.mjs",
-    "build:server": "node scripts/build-server.mjs"
+    "build:server": "node scripts/build-server.mjs",
+    "deploy:server": "node scripts/deploy-server.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

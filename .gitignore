@@ -9,3 +9,4 @@ server/pb_data/
 server/pb_public/*
 !server/pb_public/.gitkeep
 server/.env.local
+server/deploy.local.json
