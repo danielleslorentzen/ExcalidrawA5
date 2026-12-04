@@ -11,7 +11,11 @@
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "postinstall": "node scripts/patch-excalidraw.mjs"
+    "server": "node scripts/pocketbase.mjs",
+    "seed-users": "node scripts/seed-users.mjs",
+    "test:server": "node scripts/test-server.mjs",
+    "postinstall": "node scripts/patch-excalidraw.mjs",
+    "build:server": "node scripts/build-server.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

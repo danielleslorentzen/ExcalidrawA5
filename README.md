@@ -88,6 +88,18 @@ npm test           # unit tests (Vitest)
 npm run preview    # serve the build at http://localhost:4173/ExcalidrawA5/
 ```
 
+### Notebook server (for sync and sharing)
+
+The PocketBase backend lives in [`server/`](server/README.md), ready to copy to a
+home server. To run it locally:
+
+```bash
+npm run server        # PocketBase on http://127.0.0.1:8090 (admin UI at /_/)
+npm run seed-users    # once: a superuser and two test users (server/.env.local)
+npm run test:server   # checks its access rules and hooks
+npm run build:server  # builds the app into server/pb_public, served at the server's root
+```
+
 ## Deploying to GitHub Pages
 
 1. Push this repo to GitHub.
@@ -115,4 +127,5 @@ root later, set `BASE_PATH: /` in the workflow and add a `public/CNAME` file.
 | `src/backup.ts` | Builds and reads backup files (v1 and v2) |
 | `src/Dialog.tsx` | Small choice dialog |
 | `src/incoming.ts`, `public/share-target.js` | Backups shared to the app (Android share sheet) or opened with it (desktop) |
+| `server/` | PocketBase schema, hooks and Docker files for the sync server ([details](server/README.md)) |
 | `src/page.ts` | A5 geometry (scene units are 96 DPI CSS px; exports are 300 DPI) |

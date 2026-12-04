@@ -4,3 +4,8 @@ dev-dist
 public/fonts
 *.local
 .claude/
+server/bin/
+server/pb_data/
+server/pb_public/*
+!server/pb_public/.gitkeep
+server/.env.local

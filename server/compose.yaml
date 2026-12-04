@@ -1,0 +1,17 @@
+services:
+  pocketbase:
+    build: .
+    container_name: notebooks
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8080" # local only; Tailscale does the HTTPS
+    volumes:
+      - ./pb_data:/pb/pb_data
+      - ./pb_public:/pb/pb_public
+      - ./pb_migrations:/pb/pb_migrations
+      - ./pb_hooks:/pb/pb_hooks
+    environment:
+      GOMEMLIMIT: 256MiB
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 30s

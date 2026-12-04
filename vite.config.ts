@@ -12,7 +12,8 @@ export default defineConfig(({ command, isPreview }) => {
       // Excalidraw reads process.env.IS_PREACT
       "process.env.IS_PREACT": JSON.stringify("false"),
     },
-    build: { chunkSizeWarningLimit: 4000 },
+    // OUT_DIR: npm run build:server builds into server/pb_public.
+    build: { chunkSizeWarningLimit: 4000, outDir: process.env.OUT_DIR || "dist", emptyOutDir: true },
     plugins: [
       react(),
       VitePWA({
