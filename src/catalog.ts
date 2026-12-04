@@ -51,6 +51,9 @@ export function newPageMeta(section: Section, base: Partial<PageMeta> = {}): Pag
     position: "",
     title: base.title ?? defaultPageTitle(),
     rev: 0,
+    synced: false,
+    contentDirty: false,
+    conflictRev: undefined,
   };
 }
 
@@ -95,16 +98,17 @@ export interface CatalogChanges {
 /**
  * What changed between two catalogs. Records are compared by reference, so
  * every update must replace a record with a new object (never mutate it).
- * Changed records come back stamped with `updatedAt` and `dirty`.
+ * Changed records come back stamped with `updatedAt` and `dirty`, unless
+ * `stamp` is false (changes that came from the sync server).
  */
-export function diffCatalog(prev: Catalog, next: Catalog): { next: Catalog; changes: CatalogChanges } {
+export function diffCatalog(prev: Catalog, next: Catalog, stamp = true): { next: Catalog; changes: CatalogChanges } {
   const changes: CatalogChanges = { put: [], del: [] };
   const now = Date.now();
   const diff = <T extends RecordBase>(kind: Kind, a: T[], b: T[]): T[] => {
     const before = new Map(a.map((r) => [r.id, r]));
     const out = b.map((r) => {
       if (before.get(r.id) === r) return r;
-      const stamped = { ...r, updatedAt: now, dirty: true };
+      const stamped = stamp ? { ...r, updatedAt: now, dirty: true } : r;
       changes.put.push({ kind, record: stamped as unknown as Notebook | Section | PageMeta });
       return stamped;
     });
@@ -165,3 +169,29 @@ export function removeNotebook(cat: Catalog, notebookId: string): { cat: Catalog
 export const fileIdsOf = (elements: StoredPage["elements"]) => [
   ...new Set(elements.flatMap((el) => (el.type === "image" && el.fileId ? [el.fileId] : []))),
 ];
+
+/**
+ * Records restored from a backup keep this device's sync state where they
+ * replace an existing record (so a synced page is updated rather than
+ * duplicated on the server); new ones start out local.
+ */
+export function withLocalSyncState(cat: Catalog, incoming: Catalog): Catalog {
+  const nbs = new Map(cat.notebooks.map((r) => [r.id, r]));
+  const secs = new Map(cat.sections.map((r) => [r.id, r]));
+  const pages = new Map(cat.pages.map((r) => [r.id, r]));
+  return {
+    notebooks: incoming.notebooks.map((n) => {
+      const here = nbs.get(n.id);
+      return here
+        ? { ...n, owner: here.owner, editors: here.editors, viewers: here.viewers, synced: here.synced }
+        : { ...n, owner: null, editors: [], viewers: [], synced: false };
+    }),
+    sections: incoming.sections.map((s) => ({ ...s, synced: secs.get(s.id)?.synced ?? false })),
+    pages: incoming.pages.map((p) => {
+      const here = pages.get(p.id);
+      return here
+        ? { ...p, synced: here.synced, rev: here.rev, contentDirty: true, conflictRev: here.conflictRev }
+        : { ...p, synced: false, rev: 0, contentDirty: false, conflictRev: undefined };
+    }),
+  };
+}

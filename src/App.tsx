@@ -48,11 +48,17 @@ import {
   removeNotebook,
   sortedNotebooks,
   viewOf,
+  withLocalSyncState,
+  type CatalogChanges,
 } from "./catalog";
 import { between, byPosition, reposition } from "./positions";
 import { buildBackup, convertV1, fromV2, parseBackup, type Incoming } from "./backup";
 import { openStorage, writeIncoming } from "./migrate";
 import { ChoiceDialog, useChoice } from "./Dialog";
+import { account as currentAccount, refresh as refreshAccount, signIn, signOut, type Account } from "./sync/account";
+import { SyncEngine, roleIn, type SyncHost, type SyncStatus } from "./sync/engine";
+import type { PendingDelete } from "./sync/merge";
+import { AccountDialog, ShareDialog } from "./sync/SyncDialogs";
 import { buildPdf, buildPng, deliverFile, renderThumbnail } from "./exporting";
 import { contentFromScan, filesToScans, orientationFor, scanToElement } from "./scans";
 import { MM, RULING_MM, pageLabel, pageSize } from "./page";
@@ -74,6 +80,7 @@ import {
   CheckboxOnIcon,
   ChevronLeft,
   ChevronRight,
+  CloudIcon,
   DownloadIcon,
   FileIcon,
   FocusIcon,
@@ -144,6 +151,36 @@ function toContent(elements: readonly ExcalidrawElement[], files: BinaryFiles): 
   return { elements: live, files: used };
 }
 
+function recordOf(cat: Catalog, kind: CatalogChanges["del"][number]["kind"], id: string) {
+  const list: { id: string; synced?: boolean }[] = kind === "notebook" ? cat.notebooks : kind === "section" ? cat.sections : cat.pages;
+  return list.find((r) => r.id === id);
+}
+
+/**
+ * The notebook a change would alter that's shared with you to view only, if any.
+ * Folding a section is allowed (it's per device), and so is giving an empty
+ * notebook its first page.
+ */
+function viewOnlyNotebook(prev: Catalog, changes: CatalogChanges, me: string | undefined): Notebook | null {
+  if (!me) return null;
+  const nb = (id: string) => prev.notebooks.find((n) => n.id === id);
+  const viewOnly = (id: string | undefined) => (id && roleIn(nb(id), me) === "viewer" ? nb(id)! : null);
+  const notebookIdOf = (kind: string, r: { id: string; notebookId?: string } | undefined) => (kind === "notebook" ? r?.id : r?.notebookId);
+  const ignore = (r: object) => JSON.stringify({ ...r, collapsed: 0, updatedAt: 0, dirty: 0 });
+  for (const { kind, record } of changes.put) {
+    const before = recordOf(prev, kind, record.id) as (typeof record & { notebookId?: string }) | undefined;
+    const locked = viewOnly(notebookIdOf(kind, record as { id: string; notebookId?: string })) ?? viewOnly(notebookIdOf(kind, before));
+    if (!locked) continue;
+    if (before ? ignore(before) === ignore(record) : !prev.pages.some((p) => p.notebookId === locked.id)) continue;
+    return locked;
+  }
+  for (const { kind, id } of changes.del) {
+    const locked = viewOnly(notebookIdOf(kind, recordOf(prev, kind, id) as { id: string; notebookId?: string } | undefined));
+    if (locked) return locked;
+  }
+  return null;
+}
+
 function saveKey(elements: readonly ExcalidrawElement[], files: BinaryFiles) {
   let present = 0;
   for (const el of elements) if (el.type === "image" && !el.isDeleted && el.fileId && files[el.fileId]) present++;
@@ -157,6 +194,10 @@ export default function App() {
   const [notebookId, setNotebookId] = useState("");
   const [currentPageId, setCurrentPageId] = useState<string>("");
   const [choice, choose] = useChoice();
+  const [syncAccount, setSyncAccount] = useState<Account | null>(() => currentAccount());
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({ state: "off" });
+  const [syncDialog, setSyncDialog] = useState<{ kind: "account" } | { kind: "share"; notebookId: string } | null>(null);
+  const [conflictIds, setConflictIds] = useState<string[]>([]);
   const [initialData, setInitialData] = useState<ExcalidrawInitialDataState | null>(null);
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -190,20 +231,71 @@ export default function App() {
   const sceneInput = useRef<HTMLInputElement>(null);
   const backupInput = useRef<HTMLInputElement>(null);
 
+  // ---------- sync ----------
+  // The engine is created once; what it calls into is refreshed every render (syncHost below).
+  const accountRef = useRef<Account | null>(syncAccount);
+  const syncHost = useRef<SyncHost>(null!);
+  const engineRef = useRef<SyncEngine | null>(null);
+  engineRef.current ??= new SyncEngine({
+    catalog: () => syncHost.current.catalog(),
+    apply: (fn) => syncHost.current.apply(fn),
+    flush: () => syncHost.current.flush(),
+    hasUnsavedEdits: (id) => syncHost.current.hasUnsavedEdits(id),
+    contentChanged: (ids) => syncHost.current.contentChanged(ids),
+    pagesRemoved: (ids) => syncHost.current.pagesRemoved(ids),
+    filesArrived: (files) => syncHost.current.filesArrived(files),
+    conflicts: (ids) => syncHost.current.conflicts(ids),
+    status: (st) => syncHost.current.status(st),
+  });
+  const engine = engineRef.current;
+  /** Shows why a change was refused (set once toasts are available). */
+  const refuse = useRef<(message: string) => void>(() => {});
+
   // ---------- catalog (all notebooks, sections and pages) ----------
 
   /**
    * Applies a change to the catalog. Records must be replaced, never mutated:
    * changed ones are found by reference, stamped and saved individually.
    */
-  const mutate = useCallback((fn: (cat: Catalog) => Catalog) => {
+  const mutate = useCallback(
+    (fn: (cat: Catalog) => Catalog) => {
+      const prev = catalogRef.current;
+      if (!prev) return prev;
+      const { next, changes } = diffCatalog(prev, fn(prev));
+      const locked = viewOnlyNotebook(prev, changes, accountRef.current?.id);
+      if (locked) {
+        refuse.current(`“${locked.title}” is shared with you to view only.`);
+        return prev;
+      }
+      catalogRef.current = next;
+      setCatalog(next);
+      if (changes.put.length || changes.del.length) {
+        void saveChanges(changes);
+        // Deleting something the server has: delete it there too.
+        const gone: PendingDelete[] = changes.del.filter((d) => recordOf(prev, d.kind, d.id)?.synced);
+        void engine.deleted(gone);
+        engine.schedule();
+      }
+      return next;
+    },
+    [engine],
+  );
+
+  /** Applies changes from the sync server: saved as they are, not marked as edits made here. */
+  const applyRemote = useCallback((fn: (cat: Catalog) => Catalog) => {
     const prev = catalogRef.current;
-    if (!prev) return prev;
-    const { next, changes } = diffCatalog(prev, fn(prev));
+    if (!prev) return;
+    let target = fn(prev);
+    if (!target.notebooks.length) {
+      // Never leave the app without a notebook.
+      const nb = newNotebook(target, "My notebook");
+      target = ensurePage({ ...target, notebooks: [nb] }, nb.id).cat;
+    }
+    const { next, changes } = diffCatalog(prev, target, false);
+    if (!changes.put.length && !changes.del.length) return;
     catalogRef.current = next;
     setCatalog(next);
-    if (changes.put.length || changes.del.length) void saveChanges(changes);
-    return next;
+    void saveChanges(changes);
   }, []);
 
   const metaOf = (id: string) => catalogRef.current?.pages.find((p) => p.id === id);
@@ -327,8 +419,8 @@ export default function App() {
     const content = toContent(p.elements, p.files);
     await savePage(p.pageId, content);
     if (p.pageId === currentRef.current) lastSavedKey.current = p.key;
-    // A new object marks the page changed (updatedAt + dirty are stamped by mutate).
-    mutate((cat) => ({ ...cat, pages: cat.pages.map((m) => (m.id === p.pageId ? { ...m } : m)) }));
+    // Marks the drawing changed (updatedAt + dirty are stamped by mutate).
+    mutate((cat) => ({ ...cat, pages: cat.pages.map((m) => (m.id === p.pageId ? { ...m, contentDirty: true } : m)) }));
     scheduleThumb(p.pageId, content);
   }, [mutate, scheduleThumb]);
 
@@ -1003,7 +1095,7 @@ export default function App() {
         await flushSave();
         await writeIncoming(incoming);
         const notebooks = newNotebookRecord ? [newNotebookRecord, ...incoming.notebooks] : incoming.notebooks;
-        mutate((cat) => mergeRecords(cat, { notebooks, sections: incoming.sections, pages: incoming.pages }));
+        mutate((cat) => mergeRecords(cat, withLocalSyncState(cat, { notebooks, sections: incoming.sections, pages: incoming.pages })));
         incoming.pages.forEach((p) => scheduleThumb(p.id));
         if (newNotebookRecord) {
           await switchNotebook(newNotebookRecord.id);
@@ -1015,6 +1107,202 @@ export default function App() {
     },
     [choose, flushSave, mutate, run, scheduleThumb, showPage, switchNotebook, toast],
   );
+
+  // ---------- sync ----------
+
+  refuse.current = (message) => toast(message, 4000);
+
+  /** Shows the server's copy of the open page after it changed elsewhere. */
+  const reloadCurrent = useCallback(async () => {
+    if (!api) return;
+    const id = currentRef.current;
+    if (pending.current?.pageId === id) return;
+    switching.current = true;
+    try {
+      const content = await loadPage(id);
+      if (id !== currentRef.current) return;
+      const elements = restoreElements(content.elements, null);
+      api.addFiles(Object.values(content.files));
+      api.updateScene({ elements, captureUpdate: CaptureUpdateAction.NEVER });
+      api.history.clear();
+      textRuling.current.baseline(api.getSceneElements());
+      lastSavedKey.current = saveKey(elements, api.getFiles());
+    } finally {
+      switching.current = false;
+    }
+  }, [api]);
+
+  /** Opens a page that exists, after the open page or notebook was removed by a sync. */
+  const recoverView = useCallback(async () => {
+    const cat = catalogRef.current;
+    if (!cat || switching.current) return;
+    const nbId = cat.notebooks.some((n) => n.id === notebookRef.current) ? notebookRef.current : sortedNotebooks(cat)[0].id;
+    const ensured = ensurePage(cat, nbId);
+    if (ensured.cat !== cat) mutate(() => ensured.cat);
+    if (pending.current && !metaOf(pending.current.pageId)) pending.current = null;
+    const remembered = lastOpen.current.pages[nbId];
+    await showPage(metaOf(remembered)?.notebookId === nbId ? remembered : ensured.pageId, { force: true });
+  }, [mutate, showPage]);
+
+  useEffect(() => {
+    if (catalog && api && !catalog.pages.some((p) => p.id === currentRef.current)) void recoverView();
+  }, [catalog, api, recoverView]);
+
+  syncHost.current = {
+    catalog: () => catalogRef.current!,
+    apply: applyRemote,
+    flush: flushSave,
+    hasUnsavedEdits: (id) => pending.current?.pageId === id,
+    contentChanged: (ids) => {
+      ids.forEach((id) => scheduleThumb(id));
+      if (ids.includes(currentRef.current)) void reloadCurrent();
+    },
+    pagesRemoved: (ids) => {
+      if (pending.current && ids.includes(pending.current.pageId)) pending.current = null;
+      setThumbs((t) => Object.fromEntries(Object.entries(t).filter(([id]) => !ids.includes(id))));
+    },
+    filesArrived: (files) => {
+      api?.addFiles(files);
+      scheduleThumb(currentRef.current);
+    },
+    conflicts: (ids) => setConflictIds((q) => [...new Set([...q, ...ids])]),
+    status: setSyncStatus,
+  };
+
+  // Resume the session on startup (it's renewed, or dropped if the server no longer accepts it).
+  const syncStarted = useRef(false);
+  const canSync = !!api && !!catalog;
+  useEffect(() => {
+    if (!canSync || syncStarted.current) return;
+    syncStarted.current = true;
+    void refreshAccount().then((acc) => {
+      accountRef.current = acc;
+      setSyncAccount(acc);
+      if (!acc) return;
+      setConflictIds((catalogRef.current?.pages ?? []).filter((p) => p.conflictRev !== undefined).map((p) => p.id));
+      void engine.start();
+    });
+  }, [canSync, engine]);
+
+  const signInToSync = useCallback(
+    async (url: string, email: string, password: string) => {
+      const acc = await signIn(url, email, password);
+      accountRef.current = acc;
+      setSyncAccount(acc);
+      setSyncDialog(null);
+      await engine.start();
+      toast("Signed in. To sync a notebook, choose “Upload to account” in its menu.", 6000);
+    },
+    [engine, toast],
+  );
+
+  const signOutOfSync = useCallback(async () => {
+    const cat = catalogRef.current!;
+    const synced = cat.notebooks.filter((n) => n.owner !== null);
+    let remove = false;
+    if (synced.length) {
+      const pick = await choose({
+        title: "Sign out",
+        message: `Keep this device's copies of the ${synced.length} notebook(s) synced with this account? Kept notebooks sync again when you sign back in.`,
+        options: [
+          { value: "keep", label: "Keep them here" },
+          { value: "remove", label: "Remove from this device" },
+        ],
+      });
+      if (!pick) return;
+      remove = pick === "remove";
+      const ids = new Set(synced.map((n) => n.id));
+      const unsynced = cat.pages.filter((p) => ids.has(p.notebookId) && (p.dirty || p.contentDirty)).length;
+      if (remove && unsynced && !confirm(`${unsynced} page(s) have changes that haven't synced yet and will be lost. Remove anyway?`)) return;
+    }
+    await flushSave();
+    engine.stop();
+    signOut();
+    accountRef.current = null;
+    setSyncAccount(null);
+    setSyncDialog(null);
+    if (remove) {
+      const ids = new Set(synced.map((n) => n.id));
+      const pageIds = cat.pages.filter((p) => ids.has(p.notebookId)).map((p) => p.id);
+      // Not deletions to sync: the account keeps them.
+      applyRemote((c) => ({
+        notebooks: c.notebooks.filter((n) => !ids.has(n.id)),
+        sections: c.sections.filter((x) => !ids.has(x.notebookId)),
+        pages: c.pages.filter((p) => !ids.has(p.notebookId)),
+      }));
+      await Promise.all(pageIds.map((id) => deletePageData(id)));
+    }
+    toast("Signed out.");
+  }, [applyRemote, choose, engine, flushSave, toast]);
+
+  const uploadNotebook = useCallback(
+    (id: string) => {
+      const me = accountRef.current;
+      if (!me) {
+        setSyncDialog({ kind: "account" });
+        return;
+      }
+      // New objects mark everything in it as changed, so all of it is pushed.
+      mutate((cat) => ({
+        notebooks: cat.notebooks.map((n) => (n.id === id ? { ...n, owner: me.id, editors: [], viewers: [] } : n)),
+        sections: cat.sections.map((x) => (x.notebookId === id ? { ...x } : x)),
+        pages: cat.pages.map((p) => (p.notebookId === id ? { ...p } : p)),
+      }));
+      engine.schedule(0);
+      toast("Uploading to your account…");
+    },
+    [engine, mutate, toast],
+  );
+
+  const takeTheirs = useCallback(
+    async (id: string) => {
+      if (pending.current?.pageId === id) pending.current = null;
+      await engine.takeTheirs(id);
+    },
+    [engine],
+  );
+
+  // Pages changed on two devices: ask which version to keep, one at a time.
+  const resolving = useRef(false);
+  useEffect(() => {
+    if (!conflictIds.length || resolving.current || choice) return;
+    const id = conflictIds[0];
+    const meta = metaOf(id);
+    if (!meta || meta.conflictRev === undefined) {
+      setConflictIds((q) => q.filter((x) => x !== id));
+      return;
+    }
+    resolving.current = true;
+    void (async () => {
+      try {
+        const pick = await choose({
+          title: "Changed on two devices",
+          message: `“${pageLabel(meta)}” was changed on another device while it was also being changed here. Which version should it keep?`,
+          options: [
+            { value: "both", label: "Keep both" },
+            { value: "mine", label: "This device's" },
+            { value: "theirs", label: "The other device's" },
+          ],
+        });
+        if (pick === "mine") engine.keepMine(id);
+        else if (pick === "theirs") await takeTheirs(id);
+        else if (pick === "both") {
+          await flushSave();
+          const section = sectionOf(meta.sectionId)!;
+          const copy = newPageMeta(section, { ...meta, title: `${meta.title || pageLabel(meta)} (this device)` });
+          await savePage(copy.id, await loadPage(id));
+          mutate((cat) => insertPages(cat, section, [copy], id));
+          scheduleThumb(copy.id);
+          await takeTheirs(id);
+          toast("Kept both: this device's version is the page after it.", 5000);
+        }
+        // Cancelled: it stays in conflict and is asked about again next time the app starts.
+      } finally {
+        resolving.current = false;
+        setConflictIds((q) => q.filter((x) => x !== id));
+      }
+    })();
+  }, [conflictIds, choice, choose, engine, flushSave, mutate, scheduleThumb, takeTheirs, toast]);
 
   // Installed desktop app: tint the window's title bar to match the desk colour
   // around the page (see --a5-desk in styles.css), so it follows the theme.
@@ -1070,11 +1358,30 @@ export default function App() {
       reorderNotebooks,
       deleteNotebook: (id) => void deleteNotebook(id),
       backupNotebook: () => void backupNotebooks(false),
+      uploadNotebook,
+      shareNotebook: (id) => setSyncDialog({ kind: "share", notebookId: id }),
     }),
-    [showPage, closeSidebarIfFloating, addPage, updatePage, duplicatePage, deletePage, movePage, movePageToSection, reorderPages, reorderSections, exportPagesPdf, addSection, updateSection, moveSection, deleteSection, movePageToNotebook, moveSectionToNotebook, switchNotebook, addNotebook, updateNotebook, reorderNotebooks, deleteNotebook, backupNotebooks],
+    [showPage, closeSidebarIfFloating, addPage, updatePage, duplicatePage, deletePage, movePage, movePageToSection, reorderPages, reorderSections, exportPagesPdf, addSection, updateSection, moveSection, deleteSection, movePageToNotebook, moveSectionToNotebook, switchNotebook, addNotebook, updateNotebook, reorderNotebooks, deleteNotebook, backupNotebooks, uploadNotebook],
   );
 
-  const view = useMemo(() => (catalog && notebookId ? viewOf(catalog, notebookId) : null), [catalog, notebookId]);
+  // Falls back to the first notebook for the moment between a sync removing the open one and recoverView.
+  const view = useMemo(
+    () => (catalog && notebookId ? (viewOf(catalog, notebookId) ?? (catalog.notebooks.length ? viewOf(catalog, sortedNotebooks(catalog)[0].id) : null)) : null),
+    [catalog, notebookId],
+  );
+  const readOnly = !!view && roleIn(view.notebook, syncAccount?.id) === "viewer";
+  const syncBadge =
+    syncStatus.state === "syncing"
+      ? { label: "Syncing…" }
+      : syncStatus.state === "offline"
+        ? { label: "Offline" }
+        : syncStatus.state === "error"
+          ? { label: "Not synced", error: true }
+          : view?.notebook.dirty || view?.pages.some((p) => p.dirty || p.contentDirty)
+            ? { label: "Not synced yet" }
+            : syncStatus.state === "synced"
+              ? { label: "Synced" }
+              : undefined;
   const notebooks = useMemo(() => (catalog ? sortedNotebooks(catalog) : []), [catalog]);
   const currentMeta = view?.pages.find((p) => p.id === currentPageId);
   const order = view?.pages ?? [];
@@ -1125,6 +1432,7 @@ export default function App() {
           excalidrawAPI={setApi}
           initialData={initialData}
           onChange={onChange}
+          viewModeEnabled={readOnly}
           handleKeyboardGlobally
           // On phones the top row is full of tools, so the navigator floats above the bottom bar instead.
           // On narrower desktop windows it moves to the (otherwise empty) centre of the footer.
@@ -1255,6 +1563,10 @@ export default function App() {
               Restore from backup…
             </MainMenu.Item>
             <MainMenu.Separator />
+            <MainMenu.Item icon={CloudIcon} onSelect={() => setSyncDialog({ kind: "account" })}>
+              {syncAccount ? `Sync: ${syncAccount.name || syncAccount.email}` : "Sign in to sync…"}
+            </MainMenu.Item>
+            <MainMenu.Separator />
             <MainMenu.DefaultItems.ClearCanvas />
             <MainMenu.DefaultItems.ToggleTheme />
             <MainMenu.DefaultItems.Help />
@@ -1270,14 +1582,27 @@ export default function App() {
             className="a5-sidebar"
           >
             <Sidebar.Header>
-              <NotebookSwitcher view={view} notebooks={notebooks} actions={panelActions} />
+              <NotebookSwitcher view={view} notebooks={notebooks} actions={panelActions} me={syncAccount?.id ?? null} syncStatus={syncAccount ? syncBadge : undefined} />
             </Sidebar.Header>
-            <PagesPanel view={view} notebooks={notebooks} currentPageId={currentPageId} thumbs={thumbs} actions={panelActions} />
+            <PagesPanel view={view} notebooks={notebooks} currentPageId={currentPageId} thumbs={thumbs} actions={panelActions} readOnly={readOnly} />
           </Sidebar>
         </Excalidraw>
       </div>
       </div>
 
+      {syncDialog?.kind === "account" && (
+        <AccountDialog
+          account={syncAccount}
+          status={syncStatus}
+          signIn={signInToSync}
+          signOut={() => void signOutOfSync()}
+          syncNow={() => void engine.sync()}
+          close={() => setSyncDialog(null)}
+        />
+      )}
+      {syncDialog?.kind === "share" && notebookOf(syncDialog.notebookId) && (
+        <ShareDialog notebook={notebookOf(syncDialog.notebookId)!} close={() => setSyncDialog(null)} />
+      )}
       {choice && <ChoiceDialog {...choice} />}
       <input
         ref={scanInput}

@@ -78,6 +78,25 @@ sheet. On desktop Chrome or Edge, right-click the file and choose **Open with �
 On iPhone/iPad, install the app to the home screen (Share → Add to Home Screen).
 Safari can clear storage for sites that aren't installed.
 
+## Sync and sharing (optional)
+
+With a notebook server (see [`server/`](server/README.md)), notebooks can sync between
+devices and be shared with other people. Without signing in, nothing changes: everything
+stays on the device.
+
+- **Menu → Sign in to sync…** asks for the server address (not needed when the app is
+  served by the server itself), your email and password. Accounts are made on the server.
+- A notebook syncs once you choose **Upload to account** in its ⋯ menu. Notebooks
+  marked "On this device" never leave it. Synced and shared notebooks from other
+  devices appear on their own after signing in.
+- The device keeps working offline. Changes are kept and sync when the server is back;
+  the badge next to the notebook name says where things stand.
+- **Share…** (owner only) adds people by their account email, who can edit or only
+  view. Viewers get the pages read-only.
+- If a page was changed on two devices before they synced, the app asks which to keep:
+  this device's, the other device's, or both (this device's becomes a new page after it).
+- **Sign out** asks whether to keep this device's copies of synced notebooks.
+
 ## Development
 
 ```bash
@@ -126,6 +145,7 @@ root later, set `BASE_PATH: /` in the workflow and add a `public/CNAME` file.
 | `src/migrate.ts` | Opens storage and moves data from before notebooks to the v2 layout |
 | `src/backup.ts` | Builds and reads backup files (v1 and v2) |
 | `src/Dialog.tsx` | Small choice dialog |
+| `src/sync/` | Sync account (`account.ts`), the sync engine (`engine.ts`), merging server data (`merge.ts`), and the sign-in and share dialogs |
 | `src/incoming.ts`, `public/share-target.js` | Backups shared to the app (Android share sheet) or opened with it (desktop) |
 | `server/` | PocketBase schema, hooks and Docker files for the sync server ([details](server/README.md)) |
 | `src/page.ts` | A5 geometry (scene units are 96 DPI CSS px; exports are 300 DPI) |

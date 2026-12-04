@@ -23,6 +23,8 @@ export interface RecordBase {
   updatedAt: number;
   /** Changed on this device since it was last synced. */
   dirty?: boolean;
+  /** Exists on the sync server, as far as this device knows. */
+  synced?: boolean;
 }
 
 export interface Notebook extends RecordBase {
@@ -54,6 +56,10 @@ export interface PageMeta extends RecordBase, PageDefaults {
   title: string;
   /** Server revision this device's copy is based on (0 = never synced). */
   rev: number;
+  /** The drawing changed on this device since it was last synced. */
+  contentDirty?: boolean;
+  /** Another device saved this server revision over the one this device's changes are based on. */
+  conflictRev?: number;
 }
 
 /** Every notebook, section and page known on this device (metadata only). */

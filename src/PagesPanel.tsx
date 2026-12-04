@@ -53,6 +53,16 @@ export interface PanelActions {
   reorderNotebooks(ids: string[]): void;
   deleteNotebook(id: string): void;
   backupNotebook(): void;
+  /** Starts syncing a notebook that lives on this device only (asks to sign in first if needed). */
+  uploadNotebook(id: string): void;
+  shareNotebook(id: string): void;
+}
+
+/** How a notebook syncs, for the signed-in user (`me`). */
+export function syncLabel(n: Notebook, me: string | null): string {
+  if (n.owner === null) return me ? "On this device" : "";
+  if (n.owner !== me) return n.viewers.includes(me ?? "") ? "Shared with you · view" : "Shared with you";
+  return n.editors.length || n.viewers.length ? "Synced · shared" : "Synced";
 }
 
 export type Layout = Record<string, string[]>;
@@ -63,6 +73,8 @@ interface Props {
   currentPageId: string;
   thumbs: Record<string, string>;
   actions: PanelActions;
+  /** Shared with you to view only: no adding, moving or page menus. */
+  readOnly?: boolean;
 }
 
 type MenuTarget = { kind: "page" | "section"; id: string } | null;
@@ -76,7 +88,7 @@ const layoutsEqual = (a: Layout, b: Layout) =>
   Object.keys(a).length === Object.keys(b).length &&
   Object.keys(a).every((k) => b[k] && a[k].length === b[k].length && a[k].every((id, i) => b[k][i] === id));
 
-export function PagesPanel({ view, notebooks, currentPageId, thumbs, actions }: Props) {
+export function PagesPanel({ view, notebooks, currentPageId, thumbs, actions, readOnly }: Props) {
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<MenuTarget>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -200,7 +212,7 @@ export function PagesPanel({ view, notebooks, currentPageId, thumbs, actions }: 
   const draggedSection = draggingSection ? sectionById(dragging!.slice(SEC.length)) : undefined;
 
   return (
-    <div className="a5-panel">
+    <div className={`a5-panel ${readOnly ? "a5-readonly" : ""}`}>
       <div className="a5-search">
         {SearchIcon}
         <input
@@ -594,14 +606,16 @@ function MenuButton({
   onClick,
   disabled,
   danger,
+  title,
 }: {
   children: ReactNode;
   onClick(): void;
   disabled?: boolean;
   danger?: boolean;
+  title?: string;
 }) {
   return (
-    <button role="menuitem" className={`a5-menu-item ${danger ? "is-danger" : ""}`} disabled={disabled} onClick={onClick}>
+    <button role="menuitem" className={`a5-menu-item ${danger ? "is-danger" : ""}`} disabled={disabled} title={title} onClick={onClick}>
       {children}
     </button>
   );
@@ -663,15 +677,23 @@ export function NotebookSwitcher({
   view,
   notebooks,
   actions,
+  me,
+  syncStatus,
 }: {
   view: NotebookView;
   notebooks: Notebook[];
   actions: PanelActions;
+  /** Signed-in account id, or null. */
+  me: string | null;
+  /** Short sync state for the current notebook ("Syncing…", "Offline", …), if it syncs. */
+  syncStatus?: { label: string; error?: boolean };
 }) {
   const [open, setOpen] = useState<"list" | "settings" | null>(null);
   const [renaming, setRenaming] = useState(false);
   const { notebook } = view;
   const i = notebooks.findIndex((n) => n.id === notebook.id);
+  const mine = notebook.owner === null || notebook.owner === me;
+  const viewOnly = !mine && !!me && notebook.viewers.includes(me);
   const setDefaults = (patch: Partial<PageDefaults>) =>
     actions.updateNotebook(notebook.id, { defaults: { ...notebook.defaults, ...patch } });
   const move = (dir: -1 | 1) => {
@@ -694,6 +716,11 @@ export function NotebookSwitcher({
           <button className="a5-notebook-current" onClick={() => setOpen("list")} aria-haspopup="menu" title="Switch notebook">
             <span className="a5-notebook-dot" />
             <span className="a5-notebook-name">{notebook.title}</span>
+            {notebook.owner !== null && syncStatus && (
+              <span className={`a5-sync-badge ${syncStatus.error ? "is-error" : ""}`} title={syncLabel(notebook, me)}>
+                {syncStatus.label}
+              </span>
+            )}
             {ChevronDown}
           </button>
           {open === "list" && (
@@ -710,7 +737,8 @@ export function NotebookSwitcher({
                   }}
                 >
                   <span className="a5-notebook-dot" style={{ ["--tab" as string]: n.color }} />
-                  {n.title}
+                  <span className="a5-notebook-name">{n.title}</span>
+                  {syncLabel(n, me) && <span className="a5-sync-badge">{syncLabel(n, me)}</span>}
                 </button>
               ))}
               <div className="a5-menu-sep" />
@@ -725,6 +753,8 @@ export function NotebookSwitcher({
         </button>
         {open === "settings" && (
           <Popover close={() => setOpen(null)}>
+            {viewOnly && <div className="a5-menu-label">Shared with you to view</div>}
+            {!viewOnly && <>
             <MenuButton onClick={() => { setOpen(null); setRenaming(true); }}>Rename notebook</MenuButton>
             <div className="a5-menu-row">
               {SECTION_COLORS.map((c) => (
@@ -757,14 +787,30 @@ export function NotebookSwitcher({
               onChange={(paper) => setDefaults({ paper })}
             />
             <div className="a5-menu-sep" />
-            {notebooks.length > 1 && (
+            </>}
+            {notebooks.length > 1 && !viewOnly && (
               <div className="a5-menu-row">
                 <MenuButton disabled={i === 0} onClick={() => move(-1)}>Move up</MenuButton>
                 <MenuButton disabled={i === notebooks.length - 1} onClick={() => move(1)}>Move down</MenuButton>
               </div>
             )}
+            {notebook.owner === null && (
+              <MenuButton onClick={() => { setOpen(null); actions.uploadNotebook(notebook.id); }}>
+                {me ? "Upload to account" : "Sync this notebook…"}
+              </MenuButton>
+            )}
+            {notebook.owner !== null && me && (
+              <MenuButton onClick={() => { setOpen(null); actions.shareNotebook(notebook.id); }}>
+                {notebook.owner === me ? "Share…" : "Who has access"}
+              </MenuButton>
+            )}
             <MenuButton onClick={() => { setOpen(null); actions.backupNotebook(); }}>Back up this notebook</MenuButton>
-            <MenuButton danger disabled={notebooks.length < 2} onClick={() => { setOpen(null); actions.deleteNotebook(notebook.id); }}>
+            <MenuButton
+              danger
+              disabled={notebooks.length < 2 || !mine}
+              title={mine ? undefined : "Only its owner can delete a shared notebook"}
+              onClick={() => { setOpen(null); actions.deleteNotebook(notebook.id); }}
+            >
               Delete notebook…
             </MenuButton>
           </Popover>

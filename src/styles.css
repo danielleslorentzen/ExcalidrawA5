@@ -820,3 +820,99 @@ body,
   background: #6965db;
   color: #fff;
 }
+
+/* ---------- account and sharing ---------- */
+
+.a5-form {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.a5-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.a5-form input,
+.a5-form select {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid rgba(127, 127, 127, 0.4);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  font-size: 0.9rem;
+}
+.a5-form select option {
+  color: #1e1e1e;
+}
+.a5-form-row {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+}
+.a5-form-row > :first-child {
+  flex: 1;
+}
+.a5-form-error {
+  margin: 0 0 12px !important;
+  color: #e03131;
+}
+.a5-people {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9rem;
+}
+.a5-people li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.2);
+}
+.a5-people .a5-person {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.a5-people .a5-person small {
+  display: block;
+  opacity: 0.7;
+}
+.a5-people select {
+  min-height: 30px;
+  border: 1px solid rgba(127, 127, 127, 0.4);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.a5-sync-badge {
+  flex: none;
+  font-size: 0.7rem;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+.a5-sync-badge.is-error {
+  color: #e03131;
+  opacity: 1;
+}
+.a5-dialog-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A notebook shared with you to view only */
+.a5-readonly [title="Add page to this section"],
+.a5-readonly [title="Section options"],
+.a5-readonly [title="Page options"],
+.a5-readonly .a5-add-section,
+.a5-readonly .a5-grip {
+  display: none;
+}

@@ -144,3 +144,16 @@ export async function requestPersistentStorage() {
     /* not supported */
   }
 }
+
+// ---------- sync bookkeeping ----------
+
+export interface SyncState {
+  /** Records deleted here that the server still has. */
+  deletes: { kind: "notebook" | "section" | "page"; id: string }[];
+  /** The account this device's synced notebooks belong to. */
+  userId?: string;
+}
+
+const SYNC_KEY = "meta:sync";
+export const loadSyncState = async (): Promise<SyncState> => (await get<SyncState>(SYNC_KEY, store)) ?? { deletes: [] };
+export const saveSyncState = (state: SyncState) => set(SYNC_KEY, state, store);

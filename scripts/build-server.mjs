@@ -13,7 +13,7 @@ const run = spawnSync("npm", ["run", "build"], {
   cwd: root,
   stdio: "inherit",
   shell: process.platform === "win32",
-  env: { ...process.env, BASE_PATH: "/", OUT_DIR: outDir },
+  env: { ...process.env, BASE_PATH: "/", OUT_DIR: outDir, VITE_SAME_ORIGIN_SERVER: "1" },
 });
 writeFileSync(path.join(outDir, ".gitkeep"), "");
 process.exit(run.status ?? 1);

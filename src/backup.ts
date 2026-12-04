@@ -156,7 +156,14 @@ export async function buildBackup(
   getFiles: (ids: string[]) => Promise<Record<string, BinaryFileData>>,
 ): Promise<NotebookBackupV2> {
   const ids = new Set(notebookIds);
-  const strip = <T extends { dirty?: boolean }>({ dirty: _d, ...rest }: T) => rest as T;
+  // Sync bookkeeping belongs to this device, not to the backup.
+  const strip = <T extends { dirty?: boolean; synced?: boolean; contentDirty?: boolean; conflictRev?: number }>({
+    dirty: _d,
+    synced: _s,
+    contentDirty: _c,
+    conflictRev: _r,
+    ...rest
+  }: T) => rest as T;
   const pages = cat.pages.filter((p) => ids.has(p.notebookId));
   const content: Record<string, StoredPage> = {};
   for (const p of pages) content[p.id] = await load(p.id);
