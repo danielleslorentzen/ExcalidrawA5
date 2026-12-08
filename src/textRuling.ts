@@ -27,11 +27,14 @@ export function linePitch(fontSize: number, fontFamily: number, spacing: number)
   return Math.max(1, Math.ceil(natural / spacing - 0.25)) * spacing;
 }
 
+/** How far (scene px, ≈0.5 mm) baselines sit above the rule, so the rule stays visible under the text. */
+export const RULE_GAP = 2;
+
 const close = (a: number, b: number) => Math.abs(a - b) < 0.01;
 
 /**
  * Returns the text element with its line spacing set to the ruling and its
- * first baseline moved onto the nearest ruled line / dot row, or null if it
+ * first baseline moved just above the nearest ruled line / dot row, or null if it
  * already fits. Rotated text and text inside shapes are left alone.
  */
 export function alignTextToRuling(el: ExcalidrawTextElement, spacing: number): ExcalidrawTextElement | null {
@@ -43,7 +46,7 @@ export function alignTextToRuling(el: ExcalidrawTextElement, spacing: number): E
   // Excalidraw centres each glyph line vertically within its line box, so the
   // baseline sits at (pitch + fontSize·(ascender+descender)/unitsPerEm) / 2 below the top.
   const baselineOffset = (pitch + (el.fontSize * (m.ascender + m.descender)) / m.upm) / 2;
-  const y = Math.round((el.y + baselineOffset) / spacing) * spacing - baselineOffset;
+  const y = Math.round((el.y + baselineOffset + RULE_GAP) / spacing) * spacing - RULE_GAP - baselineOffset;
   if (close(lineHeight, el.lineHeight) && close(height, el.height) && close(y, el.y)) return null;
   return newElementWith(el, {
     lineHeight: lineHeight as ExcalidrawTextElement["lineHeight"],
