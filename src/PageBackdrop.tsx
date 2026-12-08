@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { PageMeta } from "./types";
-import { BINDING_MARGIN_MM, MM, RULING_MM, pageSize } from "./page";
+import { BINDING_MARGIN_MM, MM, RULING_MM, pageSize, rulingColumnOffsetMm } from "./page";
 
 const { dots: DOT_MM, lines: LINE_MM, grid: GRID_MM } = RULING_MM;
 
@@ -11,8 +11,11 @@ const { dots: DOT_MM, lines: LINE_MM, grid: GRID_MM } = RULING_MM;
  */
 const KEEP_IN_VIEW = { min: 0.3, max: 0.7 };
 
-function paperBackground(paper: PageMeta["paper"], zoom: number) {
+function paperBackground(meta: PageMeta, zoom: number) {
+  const { paper } = meta;
   const ink = "var(--a5-paper-ink)";
+  // Columns line up with the binding margin's edge.
+  const dx = rulingColumnOffsetMm(meta) * MM * zoom;
   if (paper === "dots") {
     const s = DOT_MM * MM * zoom;
     if (s < 5) return null;
@@ -20,7 +23,7 @@ function paperBackground(paper: PageMeta["paper"], zoom: number) {
     return {
       backgroundImage: `radial-gradient(circle, ${ink} ${r}px, transparent ${r + 0.6}px)`,
       backgroundSize: `${s}px ${s}px`,
-      backgroundPosition: `${-s / 2}px ${-s / 2}px`,
+      backgroundPosition: `${dx - s / 2}px ${-s / 2}px`,
     };
   }
   if (paper === "lines") {
@@ -38,7 +41,8 @@ function paperBackground(paper: PageMeta["paper"], zoom: number) {
     return {
       backgroundImage: `linear-gradient(to bottom, transparent ${s - 1}px, ${ink} ${s - 1}px), linear-gradient(to right, transparent ${s - 1}px, ${ink} ${s - 1}px)`,
       backgroundSize: `${s}px ${s}px`,
-      backgroundPosition: "0 0",
+      // A left binding's dashed edge is drawn just right of the margin: put the grid line on it.
+      backgroundPosition: `${dx + (meta.binding === "left" ? 1 : 0)}px 0`,
     };
   }
   return null;
@@ -71,7 +75,7 @@ export function PageBackdrop({
       page.style.transform = `translate(${left}px, ${top}px)`;
       page.style.width = `${width}px`;
       page.style.height = `${height}px`;
-      const bg = paperBackground(meta.paper, zoom);
+      const bg = paperBackground(meta, zoom);
       page.style.backgroundImage = bg?.backgroundImage ?? "none";
       page.style.backgroundSize = bg?.backgroundSize ?? "";
       page.style.backgroundPosition = bg?.backgroundPosition ?? "";

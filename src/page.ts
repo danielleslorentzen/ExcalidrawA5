@@ -9,13 +9,29 @@ export const PRINT_DPI = 300;
 export const PRINT_SCALE = PRINT_DPI / 96;
 /** Width of the disc-binding margin guide. */
 export const BINDING_MARGIN_MM = 12;
-/** Paper ruling spacing in mm. Rulings start at the page's top-left corner. */
+/** Paper ruling spacing in mm. Rows start at the page's top edge; columns line up with the binding margin. */
 export const RULING_MM = { dots: 5, lines: 7, grid: 5 } as const;
 
 export const pageSizeMm = (orientation: Orientation) =>
   orientation === "portrait"
     ? { width: A5_SHORT_MM, height: A5_LONG_MM }
     : { width: A5_LONG_MM, height: A5_SHORT_MM };
+
+/**
+ * Where the ruling's columns (dots, grid lines) start, in mm from the page's left
+ * edge: one column falls on the binding margin's edge, so the grid reads from
+ * there rather than from the edge of the paper.
+ */
+export const rulingColumnOffsetMm = (meta: Pick<PageMeta, "orientation" | "binding" | "paper">) => {
+  if (meta.paper === "blank") return 0;
+  const edge =
+    meta.binding === "left"
+      ? BINDING_MARGIN_MM
+      : meta.binding === "right"
+        ? pageSizeMm(meta.orientation).width - BINDING_MARGIN_MM
+        : 0;
+  return edge % RULING_MM[meta.paper];
+};
 
 /** Page size in scene units. The page always sits at scene origin (0, 0). */
 export const pageSize = (orientation: Orientation) => {

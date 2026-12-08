@@ -1,7 +1,7 @@
 import { exportToCanvas, convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawFrameLikeElement } from "@excalidraw/excalidraw/element/types";
-import type { PageContent, PageMeta, Paper } from "./types";
-import { MM, PRINT_SCALE, RULING_MM, pageSize, pageSizeMm, safeFileName } from "./page";
+import type { PageContent, PageMeta } from "./types";
+import { MM, PRINT_SCALE, RULING_MM, pageSize, pageSizeMm, rulingColumnOffsetMm, safeFileName } from "./page";
 
 export interface ExportOptions {
   /** Print the page's dot/line/grid ruling under the ink. */
@@ -12,10 +12,13 @@ export interface ExportOptions {
 const RULING_COLOR = "#b4b9be";
 
 /** Draws the page's ruling, matching the on-screen guides exactly. */
-function drawRuling(ctx: CanvasRenderingContext2D, paper: Paper, width: number, height: number, scale: number) {
+function drawRuling(ctx: CanvasRenderingContext2D, meta: PageMeta, width: number, height: number, scale: number) {
+  const { paper } = meta;
   if (paper === "blank") return;
   const step = RULING_MM[paper] * MM * scale;
   const px = MM * scale; // 1 mm in output pixels
+  // First column: on the binding margin's edge, repeated back towards the left edge.
+  const x0 = rulingColumnOffsetMm(meta) * px || step;
   ctx.save();
   ctx.fillStyle = RULING_COLOR;
   ctx.strokeStyle = RULING_COLOR;
@@ -23,7 +26,7 @@ function drawRuling(ctx: CanvasRenderingContext2D, paper: Paper, width: number, 
     const r = 0.25 * px;
     ctx.beginPath();
     for (let y = step; y < height - 0.5; y += step) {
-      for (let x = step; x < width - 0.5; x += step) {
+      for (let x = x0; x < width - 0.5; x += step) {
         ctx.moveTo(x + r, y);
         ctx.arc(x, y, r, 0, Math.PI * 2);
       }
@@ -37,7 +40,7 @@ function drawRuling(ctx: CanvasRenderingContext2D, paper: Paper, width: number, 
       ctx.lineTo(width, y);
     }
     if (paper === "grid") {
-      for (let x = step; x < width - 0.5; x += step) {
+      for (let x = x0; x < width - 0.5; x += step) {
         ctx.moveTo(x, 0);
         ctx.lineTo(x, height);
       }
@@ -79,7 +82,7 @@ export async function renderPage(content: PageContent, meta: PageMeta, scale: nu
   const ctx = out.getContext("2d")!;
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, out.width, out.height);
-  drawRuling(ctx, meta.paper, out.width, out.height, scale);
+  drawRuling(ctx, meta, out.width, out.height, scale);
   ctx.drawImage(ink, 0, 0);
   return out;
 }
