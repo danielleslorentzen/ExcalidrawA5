@@ -36,6 +36,11 @@ export const ChevronDown = (
     <path d="M6 9l6 6 6-6" />
   </svg>
 );
+export const MenuIcon = (
+  <svg {...base}>
+    <path d="M4 6h16M4 12h16M4 18h16" />
+  </svg>
+);
 export const MoreIcon = (
   <svg {...base}>
     <circle cx="5" cy="12" r="1" fill="currentColor" />

@@ -86,6 +86,7 @@ import {
   FocusIcon,
   FullscreenIcon,
   ImageIcon,
+  MenuIcon,
   PagesIcon,
   PdfIcon,
   PlusIcon,
@@ -1582,6 +1583,17 @@ export default function App() {
             className="a5-sidebar"
           >
             <Sidebar.Header>
+              {/* On phones the sidebar covers the bottom bar, and with it the main menu. */}
+              <button
+                className="a5-icon-btn a5-sidebar-menu"
+                title="Menu"
+                onClick={() => {
+                  api?.toggleSidebar({ name: SIDEBAR, force: false });
+                  api?.updateScene({ appState: { openMenu: "canvas" } });
+                }}
+              >
+                {MenuIcon}
+              </button>
               <NotebookSwitcher view={view} notebooks={notebooks} actions={panelActions} me={syncAccount?.id ?? null} syncStatus={syncAccount ? syncBadge : undefined} />
             </Sidebar.Header>
             <PagesPanel view={view} notebooks={notebooks} currentPageId={currentPageId} thumbs={thumbs} actions={panelActions} readOnly={readOnly} />

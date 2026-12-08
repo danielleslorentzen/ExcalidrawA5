@@ -275,6 +275,12 @@ body,
   --right-sidebar-width: 100vw;
   width: 100vw;
 }
+.excalidraw .a5-icon-btn.a5-sidebar-menu {
+  display: none;
+}
+.excalidraw.excalidraw--mobile .a5-icon-btn.a5-sidebar-menu {
+  display: flex;
+}
 .a5-sidebar-title {
   font-weight: 700;
   font-size: 1rem;
